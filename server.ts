@@ -158,7 +158,7 @@ seedInitialData();
 
 async function startServer() {
   const serverApp = express();
-  "start": "tsx server.ts",
+  const PORT = Number(process.env.PORT || 3000);
 
   serverApp.use(cors());
   
