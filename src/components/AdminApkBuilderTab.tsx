@@ -84,13 +84,10 @@ export default function AdminApkBuilderTab() {
     const origin =
       typeof window !== 'undefined' && window.location.origin
         ? window.location.origin
-        : 'https://sheru-e-sports.vercel.app';
-    const defaultUrl = origin.includes('.run.app')
-      ? 'https://sheru-e-sports.vercel.app'
-      : origin;
+        : 'https://ais-pre-47fdilbywajjegjbge2vnl-147859268228.asia-northeast1.run.app';
     return {
       appName: brandAppName || 'Sheru Esports',
-      appUrl: defaultUrl,
+      appUrl: origin,
       packageName: 'com.sheruesports.app',
       versionName: '1.0.0',
       versionCode: 1,
@@ -258,16 +255,16 @@ export default function AdminApkBuilderTab() {
   const resolvePublicAppOrigin = (): string => {
     try {
       const parsed = new URL(config.appUrl.trim());
-      if ((parsed.protocol === 'https:' || parsed.protocol === 'http:') && !parsed.hostname.includes('.run.app')) {
+      if (parsed.protocol === 'https:' || parsed.protocol === 'http:') {
         return parsed.origin.replace(/\/+$/, '');
       }
     } catch {
       // fallback below
     }
-    if (typeof window !== 'undefined' && window.location.origin && !window.location.origin.includes('.run.app')) {
+    if (typeof window !== 'undefined' && window.location.origin) {
       return window.location.origin.replace(/\/+$/, '');
     }
-    return 'https://sheru-e-sports.vercel.app';
+    return 'https://ais-pre-47fdilbywajjegjbge2vnl-147859268228.asia-northeast1.run.app';
   };
 
   const syncApkReleaseSettings = async (
@@ -951,7 +948,7 @@ export default function AdminApkBuilderTab() {
               type="url"
               value={config.appUrl}
               onChange={(e) => setConfig((p) => ({ ...p, appUrl: e.target.value }))}
-              placeholder="https://sheru-e-sports.vercel.app"
+              placeholder="https://ais-pre-47fdilbywajjegjbge2vnl-147859268228.asia-northeast1.run.app"
               className="w-full bg-black border border-neutral-800 focus:border-amber-500 rounded-xl px-4 py-3 text-xs font-mono text-white outline-none"
             />
           </div>

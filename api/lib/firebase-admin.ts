@@ -29,7 +29,7 @@ function parseServiceAccount(rawKey: string): any {
   if (trimmed.startsWith("{") || trimmed.startsWith("[")) {
     parsed = JSON.parse(trimmed);
   } else {
-    // Support base64-encoded service account JSON in Vercel env vars
+    // Support base64-encoded service account JSON in environment variables
     const decoded = Buffer.from(trimmed, "base64").toString("utf8");
     if (decoded.trim().startsWith("{")) {
       parsed = JSON.parse(decoded);
@@ -65,7 +65,7 @@ export function getFirebaseAdmin() {
     firebaseConfig.firestoreDatabaseId ||
     "(default)";
 
-  // CRITICAL: Do NOT initialize Admin Firestore without real credentials on Vercel/external hosts.
+  // CRITICAL: Do NOT initialize Admin Firestore without real credentials on external hosts.
   // Uncredentialed Admin Firestore causes gRPC metadata resolution to hang 15s+ -> 504 FUNCTION_INVOCATION_TIMEOUT.
   if (!hasAdminCredentials()) {
     return { app: null, db: null, projectId, databaseId, FieldValue };

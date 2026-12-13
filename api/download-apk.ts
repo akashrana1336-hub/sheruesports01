@@ -2,7 +2,7 @@ import getFirebaseAdmin from "./lib/firebase-admin.js";
 
 const FIRESTORE_REST_BASE =
   "https://firestore.googleapis.com/v1/projects/sheru-esports/databases/(default)/documents";
-const MAX_VERCEL_SYNC_BYTES = 4_300_000;
+const MAX_SYNC_PAYLOAD_BYTES = 4_300_000;
 
 function extractString(field: any): string {
   return typeof field?.stringValue === "string" ? field.stringValue : "";
@@ -91,8 +91,8 @@ export default async function handler(req: any, res: any) {
     const fileName = sanitizeFileName(String(meta.fileName || "sheru-esports.apk"));
     const sizeBytes = Math.max(0, Math.floor(Number(meta.sizeBytes) || 0));
 
-    // Guard against Vercel Serverless 4.5 MB synchronous response payload limit
-    if (process.env.VERCEL === "1" && sizeBytes > MAX_VERCEL_SYNC_BYTES) {
+    // Redirect large APK binaries to the chunked browser installer route
+    if (sizeBytes > MAX_SYNC_PAYLOAD_BYTES) {
       return res.redirect(302, `/install-app?id=${encodeURIComponent(actualReleaseId)}`);
     }
 

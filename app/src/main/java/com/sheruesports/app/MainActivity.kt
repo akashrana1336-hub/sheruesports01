@@ -62,8 +62,8 @@ import java.io.FileOutputStream
 class MainActivity : AppCompatActivity() {
 
     companion object {
-        private const val START_URL = "https://sheru-e-sports.vercel.app"
-        private const val APP_HOST = "sheru-e-sports.vercel.app"
+        private const val START_URL = "https://ais-pre-47fdilbywajjegjbge2vnl-147859268228.asia-northeast1.run.app"
+        private const val APP_HOST = "ais-pre-47fdilbywajjegjbge2vnl-147859268228.asia-northeast1.run.app"
         private const val APP_NAME = "Sheru Esports"
         private const val VERSION_NAME = "1.0.5"
         private const val VERSION_CODE = 6

@@ -520,7 +520,7 @@ export default function AdminPage({ onPageChange }: AdminPageProps) {
           finalUrl = uploadedUrl;
         }
       } catch {
-        // Fallback silently to crisp compressed DataURL which works everywhere (Vercel + AI Studio)
+        // Fallback silently to crisp compressed DataURL which works across all hosts
       }
 
       setImageUrl(finalUrl);
@@ -5594,7 +5594,7 @@ export default function AdminPage({ onPageChange }: AdminPageProps) {
                     ZapUPI Payment Gateway
                   </h3>
                   <p className="text-[9px] font-black uppercase tracking-widest text-emerald-400">
-                    Clean Single-Gateway UPI Setup (Vercel Ready)
+                    Clean Single-Gateway UPI Setup (Production Ready)
                   </p>
                 </div>
                 <button
@@ -5617,7 +5617,7 @@ export default function AdminPage({ onPageChange }: AdminPageProps) {
                 const webhookUrl =
                   typeof window !== 'undefined'
                     ? `${window.location.origin}/api/zapupi/webhook`
-                    : 'https://sheru-e-sports.vercel.app/api/zapupi/webhook';
+                    : 'https://ais-pre-47fdilbywajjegjbge2vnl-147859268228.asia-northeast1.run.app/api/zapupi/webhook';
 
                 return (
                   <div
@@ -6588,7 +6588,7 @@ export default function AdminPage({ onPageChange }: AdminPageProps) {
           const modalWebhookUrl =
             typeof window !== 'undefined'
               ? `${window.location.origin}/api/zapupi/webhook`
-              : 'https://sheru-e-sports.vercel.app/api/zapupi/webhook';
+              : 'https://ais-pre-47fdilbywajjegjbge2vnl-147859268228.asia-northeast1.run.app/api/zapupi/webhook';
 
           return (
             <div className="fixed inset-0 bg-black/80 backdrop-blur-sm z-[70] flex items-center justify-center p-5">

@@ -60,7 +60,7 @@ export default async function handler(req: any, res: any) {
     console.warn("[assetlinks] Admin SDK fallback triggered:", err?.message || err);
   }
 
-  // Fallback for Vercel deployments without FIREBASE_SERVICE_ACCOUNT_KEY: check apk_release via REST if readable
+  // Fallback for deployments without FIREBASE_SERVICE_ACCOUNT_KEY: check apk_release via REST if readable
   if (!loadedFromAdmin) {
     try {
       const restRes = await fetch(`${FIRESTORE_REST_BASE}/apk_release`, {

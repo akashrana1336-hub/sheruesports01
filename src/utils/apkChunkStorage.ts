@@ -2,7 +2,7 @@ import { doc, getDoc, serverTimestamp, setDoc } from 'firebase/firestore';
 import { db } from '../lib/firebase';
 
 export const APK_CHUNK_RAW_BYTES = 450_000; // ~600 KB base64 (safely under Firestore 1 MB doc limit)
-export const MAX_VERCEL_DIRECT_APK_BYTES = 4_100_000; // Safe margin under Vercel 4.5 MB sync response limit
+export const MAX_DIRECT_APK_BYTES = 4_100_000; // Safe margin under serverless response payload limit
 export const MAX_SUPPORTED_APK_BYTES = 24_000_000;
 
 export interface HostedApkReleaseMeta {
@@ -117,7 +117,7 @@ export async function uploadApkToFirestoreChunks(
     chunkCount,
     directDownloadPath: `/api/download-apk?id=${encodeURIComponent(releaseId)}`,
     installerPagePath: `/install-app?id=${encodeURIComponent(releaseId)}`,
-    prefersInstallerPage: apkBlob.size > MAX_VERCEL_DIRECT_APK_BYTES,
+    prefersInstallerPage: apkBlob.size > MAX_DIRECT_APK_BYTES,
   };
 }
 

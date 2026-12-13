@@ -83,7 +83,7 @@
                 <action android:name="android.intent.action.VIEW" />
                 <category android:name="android.intent.category.DEFAULT" />
                 <category android:name="android.intent.category.BROWSABLE" />
-                <data android:scheme="https" android:host="sheru-e-sports.vercel.app" android:pathPrefix="/invite" />
+                <data android:scheme="https" android:host="ais-pre-47fdilbywajjegjbge2vnl-147859268228.asia-northeast1.run.app" android:pathPrefix="/invite" />
             </intent-filter>
         </activity>
     </application>

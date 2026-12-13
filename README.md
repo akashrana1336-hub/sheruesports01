@@ -1,7 +1,7 @@
 # Sheru Esports — Android APK Build Project
 Package Name: com.sheruesports.app
 Version: 1.0.3 (Code 4)
-Live App URL: https://sheru-e-sports.vercel.app
+Live App URL: https://ais-pre-47fdilbywajjegjbge2vnl-147859268228.asia-northeast1.run.app
 
 ## Option 1: Build APK Automatically on GitHub (Free, No PC Required)
 1. Upload / unzip these files to a GitHub repository (or use the Admin Panel -> APK Builder -> GitHub Cloud Build).

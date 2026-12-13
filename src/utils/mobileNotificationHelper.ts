@@ -97,9 +97,9 @@ export function resolvePublicApkUrl(url: string): string {
   }
   if (clean.startsWith('/')) {
     const origin =
-      typeof window !== 'undefined' && window.location.origin && !window.location.origin.includes('.run.app')
+      typeof window !== 'undefined' && window.location.origin
         ? window.location.origin.replace(/\/+$/, '')
-        : 'https://sheru-e-sports.vercel.app';
+        : 'https://ais-pre-47fdilbywajjegjbge2vnl-147859268228.asia-northeast1.run.app';
     return `${origin}${clean}`;
   }
   return clean;

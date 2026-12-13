@@ -19,7 +19,6 @@ export function extractClientIp(
   const candidates = [
     pickHeader("cf-connecting-ip"),
     pickHeader("x-real-ip"),
-    pickHeader("x-vercel-forwarded-for"),
     pickHeader("x-forwarded-for"),
     String(remoteAddress || ""),
   ];

@@ -65,7 +65,7 @@ export default async function handler(req: any, res: any) {
   if (!db || !FieldValueObj) {
     return res.status(503).json({
       success: false,
-      error: "FIREBASE_SERVICE_ACCOUNT_KEY must be configured in Vercel environment variables for webhook auto-credit."
+      error: "FIREBASE_SERVICE_ACCOUNT_KEY must be configured in server environment variables for webhook auto-credit."
     });
   }
 
