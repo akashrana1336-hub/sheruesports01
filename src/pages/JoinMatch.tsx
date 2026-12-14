@@ -16,6 +16,7 @@ import {
 } from 'firebase/firestore';
 import AppCurrencyBadge from '../components/AppCurrencyBadge';
 import { formatBalanceNumber } from '../utils/formatBalance';
+import { notifyMatchJoined } from '../utils/notificationService';
 
 interface JoinMatchProps {
   user: UserType;
@@ -76,6 +77,7 @@ export default function JoinMatch({ user, onPageChange, joinedMatchIds, onJoinSu
   const [selectedSlots, setSelectedSlots] = useState<number[]>([]);
   const [inGameName, setInGameName] = useState('');
   const [ignModalOpen, setIgnModalOpen] = useState(false);
+  const [ignModalError, setIgnModalError] = useState<string | null>(null);
   const [tempIgn, setTempIgn] = useState('');
   const [activeEditingSlotIndex, setActiveEditingSlotIndex] = useState<number>(0);
   const [teammateIGNs, setTeammateIGNs] = useState<string[]>(['', '', '']); // For multi-slot/teammates
@@ -184,6 +186,7 @@ export default function JoinMatch({ user, onPageChange, joinedMatchIds, onJoinSu
     } else {
       setTempIgn(teammateIGNs[slotIndex - 1] || '');
     }
+    setIgnModalError(null);
     setIgnModalOpen(true);
   };
 
@@ -191,9 +194,10 @@ export default function JoinMatch({ user, onPageChange, joinedMatchIds, onJoinSu
   const handleSaveIgnModal = async () => {
     const trimmed = tempIgn.trim();
     if (!trimmed) {
-      alert('Please enter a valid in-game name');
+      setIgnModalError('Please enter a valid in-game name.');
       return;
     }
+    setIgnModalError(null);
 
     if (activeEditingSlotIndex === 0) {
       setInGameName(trimmed);
@@ -354,10 +358,11 @@ export default function JoinMatch({ user, onPageChange, joinedMatchIds, onJoinSu
         }
 
         // Prepare match players to add
+        const resolvedUsername = userData.username || user.username || 'Player';
         const playersToAdd = selectedSlots.map((slot, index) => ({
           userId: auth.currentUser!.uid,
-          username: user.username,
-          ign: index === 0 ? inGameName : teammateIGNs[index - 1],
+          username: resolvedUsername,
+          ign: (index === 0 ? inGameName : teammateIGNs[index - 1]) || inGameName || 'Player',
           slot: slot
         }));
 
@@ -393,6 +398,14 @@ export default function JoinMatch({ user, onPageChange, joinedMatchIds, onJoinSu
             createdAt: serverTimestamp()
           });
         }
+      });
+
+      void notifyMatchJoined({
+        userId: auth.currentUser.uid,
+        matchId,
+        matchTitle: matchData?.title || `Match #${matchData?.displayId || ''}`,
+        slots: selectedSlots,
+        entryFeePaid: totalFee,
       });
 
       onJoinSuccess(matchId);
@@ -801,7 +814,10 @@ export default function JoinMatch({ user, onPageChange, joinedMatchIds, onJoinSu
                     <input
                       type="text"
                       value={tempIgn}
-                      onChange={(e) => setTempIgn(e.target.value)}
+                      onChange={(e) => {
+                        setTempIgn(e.target.value);
+                        if (ignModalError) setIgnModalError(null);
+                      }}
                       placeholder="e.g. Mps thakur"
                       autoFocus
                       className="w-full pl-10 pr-3 py-2.5 border-2 border-neutral-300 focus:border-[#45c4a0] rounded-xl text-sm font-bold text-neutral-900 focus:outline-hidden transition-colors"
@@ -810,6 +826,10 @@ export default function JoinMatch({ user, onPageChange, joinedMatchIds, onJoinSu
                       }}
                     />
                   </div>
+
+                  {ignModalError && (
+                    <p className="text-[11px] font-bold text-red-600 mb-3">{ignModalError}</p>
+                  )}
 
                   <p className="text-[10px] text-neutral-500 font-medium leading-normal mb-5">
                     Make sure you have entered the exact case-sensitive in-game tag.

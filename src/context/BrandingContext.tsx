@@ -2,7 +2,6 @@ import React, { createContext, useContext, useEffect, useState, useCallback } fr
 import { onAuthStateChanged } from 'firebase/auth';
 import { doc, onSnapshot } from 'firebase/firestore';
 import { auth, db } from '../lib/firebase';
-import type { ApkPermissionsConfig } from '../types';
 
 export const DEFAULT_APP_NAME = 'Sheru Esports';
 export const DEFAULT_APP_LOGO = '/assets/aistudio/66816a4c-48dd-4e0d-9d7d-d6484a7f52a2_d34d1b76.png';
@@ -86,21 +85,6 @@ export interface MaintenanceConfig {
   updatedAt: number;
 }
 
-export interface ApkReleaseConfig {
-  appName: string;
-  packageName: string;
-  versionName: string;
-  versionCode: number;
-  hostedApkUrl: string;
-  apkFileName: string;
-  apkSizeBytes: number;
-  releaseNotes: string;
-  pushUpdateEnabled: boolean;
-  pushedAt: number;
-  updatedAt: number;
-  permissions?: ApkPermissionsConfig;
-}
-
 interface CachedAppConfig {
   branding: AppBranding;
   walletLimits: WalletLimits;
@@ -110,7 +94,6 @@ interface CachedAppConfig {
   loginPopup: LoginPopupConfig;
   socialMedia: SocialMediaConfig;
   maintenance: MaintenanceConfig;
-  apkRelease: ApkReleaseConfig;
   revenueResetAt: number;
 }
 
@@ -185,19 +168,6 @@ const DEFAULT_CONFIG: CachedAppConfig = {
     actionUrl: '',
     updatedAt: 0,
   },
-  apkRelease: {
-    appName: DEFAULT_APP_NAME,
-    packageName: 'com.sheruesports.app',
-    versionName: '1.0.0',
-    versionCode: 1,
-    hostedApkUrl: '',
-    apkFileName: '',
-    apkSizeBytes: 0,
-    releaseNotes: '',
-    pushUpdateEnabled: false,
-    pushedAt: 0,
-    updatedAt: 0,
-  },
   revenueResetAt: 0,
 };
 
@@ -209,7 +179,6 @@ interface BrandingContextValue extends AppBranding {
   loginPopup: LoginPopupConfig;
   socialMedia: SocialMediaConfig;
   maintenance: MaintenanceConfig;
-  apkRelease: ApkReleaseConfig;
   revenueResetAt: number;
   updateLocalBranding: (next: Partial<AppBranding>) => void;
   updateLocalWalletLimits: (next: Partial<WalletLimits>) => void;
@@ -219,7 +188,6 @@ interface BrandingContextValue extends AppBranding {
   updateLocalLoginPopup: (next: Partial<LoginPopupConfig>) => void;
   updateLocalSocialMedia: (next: Partial<SocialMediaConfig>) => void;
   updateLocalMaintenance: (next: Partial<MaintenanceConfig>) => void;
-  updateLocalApkRelease: (next: Partial<ApkReleaseConfig>) => void;
   updateLocalRevenueResetAt: (tsMs: number) => void;
   resetBrandingDefaults: () => AppBranding;
 }
@@ -253,7 +221,6 @@ function readCachedConfig(): CachedAppConfig {
       const lp = parsed?.loginPopup;
       const sm = parsed?.socialMedia;
       const mt = parsed?.maintenance;
-      const ar = parsed?.apkRelease;
       return {
         branding: {
           appName: typeof b?.appName === 'string' && b.appName.trim() ? b.appName.trim() : DEFAULT_APP_NAME,
@@ -329,20 +296,6 @@ function readCachedConfig(): CachedAppConfig {
           actionUrl: typeof mt?.actionUrl === 'string' ? mt.actionUrl : '',
           updatedAt: toTimestampMs(mt?.updatedAt),
         },
-        apkRelease: {
-          appName: typeof ar?.appName === 'string' && ar.appName.trim() ? ar.appName : DEFAULT_APP_NAME,
-          packageName: typeof ar?.packageName === 'string' && ar.packageName.trim() ? ar.packageName : 'com.sheruesports.app',
-          versionName: typeof ar?.versionName === 'string' && ar.versionName.trim() ? ar.versionName : '1.0.0',
-          versionCode: Number.isFinite(Number(ar?.versionCode)) && Number(ar?.versionCode) >= 1 ? Math.floor(Number(ar.versionCode)) : 1,
-          hostedApkUrl: typeof ar?.hostedApkUrl === 'string' ? ar.hostedApkUrl : '',
-          apkFileName: typeof ar?.apkFileName === 'string' ? ar.apkFileName : '',
-          apkSizeBytes: Number.isFinite(Number(ar?.apkSizeBytes)) && Number(ar?.apkSizeBytes) > 0 ? Number(ar.apkSizeBytes) : 0,
-          releaseNotes: typeof ar?.releaseNotes === 'string' ? ar.releaseNotes : '',
-          pushUpdateEnabled: ar?.pushUpdateEnabled === true,
-          pushedAt: toTimestampMs(ar?.pushedAt),
-          updatedAt: toTimestampMs(ar?.updatedAt),
-          permissions: ar?.permissions && typeof ar.permissions === 'object' ? ar.permissions : undefined,
-        },
         revenueResetAt: toTimestampMs(parsed?.revenueResetAt),
       };
     }
@@ -388,7 +341,6 @@ const BrandingContext = createContext<BrandingContextValue>({
   loginPopup: DEFAULT_CONFIG.loginPopup,
   socialMedia: DEFAULT_CONFIG.socialMedia,
   maintenance: DEFAULT_CONFIG.maintenance,
-  apkRelease: DEFAULT_CONFIG.apkRelease,
   revenueResetAt: 0,
   updateLocalBranding: () => {},
   updateLocalWalletLimits: () => {},
@@ -398,7 +350,6 @@ const BrandingContext = createContext<BrandingContextValue>({
   updateLocalLoginPopup: () => {},
   updateLocalSocialMedia: () => {},
   updateLocalMaintenance: () => {},
-  updateLocalApkRelease: () => {},
   updateLocalRevenueResetAt: () => {},
   resetBrandingDefaults: () => DEFAULT_CONFIG.branding,
 });
@@ -540,20 +491,6 @@ export function BrandingProvider({ children }: { children: React.ReactNode }) {
     });
   }, []);
 
-  const applyApkRelease = useCallback((next: Partial<ApkReleaseConfig>) => {
-    setConfig((prev) => {
-      const merged: CachedAppConfig = {
-        ...prev,
-        apkRelease: {
-          ...prev.apkRelease,
-          ...next,
-        },
-      };
-      writeCachedConfig(merged);
-      return merged;
-    });
-  }, []);
-
   const applyRevenueResetAt = useCallback((tsMs: number) => {
     setConfig((prev) => {
       const merged: CachedAppConfig = {
@@ -582,7 +519,6 @@ export function BrandingProvider({ children }: { children: React.ReactNode }) {
     let unsubSettings: (() => void) | null = null;
     let unsubPopup: (() => void) | null = null;
     let unsubMaintenance: (() => void) | null = null;
-    let unsubApkRelease: (() => void) | null = null;
 
     const unsubAuth = onAuthStateChanged(auth, (firebaseUser) => {
       if (unsubSettings) {
@@ -596,10 +532,6 @@ export function BrandingProvider({ children }: { children: React.ReactNode }) {
       if (unsubMaintenance) {
         unsubMaintenance();
         unsubMaintenance = null;
-      }
-      if (unsubApkRelease) {
-        unsubApkRelease();
-        unsubApkRelease = null;
       }
 
       if (!firebaseUser) return;
@@ -707,7 +639,6 @@ export function BrandingProvider({ children }: { children: React.ReactNode }) {
                   }
                 : prev.socialMedia,
               maintenance: prev.maintenance,
-              apkRelease: prev.apkRelease,
               revenueResetAt: toTimestampMs(data?.adminStats?.revenueResetAt) || prev.revenueResetAt,
             };
             writeCachedConfig(next);
@@ -772,38 +703,6 @@ export function BrandingProvider({ children }: { children: React.ReactNode }) {
           // Keep cached maintenance config if snapshot fails
         }
       );
-
-      unsubApkRelease = onSnapshot(
-        doc(db, 'appSettings', 'apk_release'),
-        (snap) => {
-          if (!snap.exists()) return;
-          const data = snap.data();
-          setConfig((prev) => {
-            const next: CachedAppConfig = {
-              ...prev,
-              apkRelease: {
-                appName: typeof data?.appName === 'string' && data.appName.trim() ? data.appName : prev.branding.appName || DEFAULT_APP_NAME,
-                packageName: typeof data?.packageName === 'string' && data.packageName.trim() ? data.packageName : 'com.sheruesports.app',
-                versionName: typeof data?.versionName === 'string' && data.versionName.trim() ? data.versionName : '1.0.0',
-                versionCode: Number.isFinite(Number(data?.versionCode)) && Number(data?.versionCode) >= 1 ? Math.floor(Number(data.versionCode)) : 1,
-                hostedApkUrl: typeof data?.hostedApkUrl === 'string' ? data.hostedApkUrl : '',
-                apkFileName: typeof data?.apkFileName === 'string' ? data.apkFileName : '',
-                apkSizeBytes: Number.isFinite(Number(data?.apkSizeBytes)) && Number(data?.apkSizeBytes) > 0 ? Number(data.apkSizeBytes) : 0,
-                releaseNotes: typeof data?.releaseNotes === 'string' ? data.releaseNotes : '',
-                pushUpdateEnabled: data?.pushUpdateEnabled === true,
-                pushedAt: toTimestampMs(data?.pushedAt),
-                updatedAt: toTimestampMs(data?.updatedAt),
-                permissions: data?.permissions && typeof data.permissions === 'object' ? data.permissions : undefined,
-              },
-            };
-            writeCachedConfig(next);
-            return next;
-          });
-        },
-        () => {
-          // Keep cached apkRelease config if snapshot fails
-        }
-      );
     });
 
     return () => {
@@ -811,7 +710,6 @@ export function BrandingProvider({ children }: { children: React.ReactNode }) {
       if (unsubSettings) unsubSettings();
       if (unsubPopup) unsubPopup();
       if (unsubMaintenance) unsubMaintenance();
-      if (unsubApkRelease) unsubApkRelease();
     };
   }, []);
 
@@ -827,7 +725,6 @@ export function BrandingProvider({ children }: { children: React.ReactNode }) {
         loginPopup: config.loginPopup,
         socialMedia: config.socialMedia,
         maintenance: config.maintenance,
-        apkRelease: config.apkRelease,
         revenueResetAt: config.revenueResetAt,
         updateLocalBranding: applyBranding,
         updateLocalWalletLimits: applyWalletLimits,
@@ -837,7 +734,6 @@ export function BrandingProvider({ children }: { children: React.ReactNode }) {
         updateLocalLoginPopup: applyLoginPopup,
         updateLocalSocialMedia: applySocialMedia,
         updateLocalMaintenance: applyMaintenance,
-        updateLocalApkRelease: applyApkRelease,
         updateLocalRevenueResetAt: applyRevenueResetAt,
         resetBrandingDefaults,
       }}

@@ -6,3 +6,6 @@ coverage/
 *.log
 .env*
 !.env.example
+.webapp-data/
+.webapp-signing/
+public/uploads/apk-builds/

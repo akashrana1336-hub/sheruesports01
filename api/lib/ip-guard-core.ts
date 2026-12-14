@@ -114,40 +114,58 @@ export async function handleIpGuardRequest(params: {
       };
     }
 
-    const settings = await getSecurityIpSettings(db);
-    const limitSnap = await db.collection("ipLimits").doc(ipDocId).get();
-    const reqSnap = await db.collection("ipAccessRequests").doc(ipDocId).get();
-    const limitData = limitSnap.exists ? limitSnap.data() || {} : {};
-    const reqData = reqSnap.exists ? reqSnap.data() || {} : {};
+    try {
+      const settings = await getSecurityIpSettings(db);
+      const limitSnap = await db.collection("ipLimits").doc(ipDocId).get();
+      const reqSnap = await db.collection("ipAccessRequests").doc(ipDocId).get();
+      const limitData = limitSnap.exists ? limitSnap.data() || {} : {};
+      const reqData = reqSnap.exists ? reqSnap.data() || {} : {};
 
-    const accountUids: string[] = Array.isArray(limitData.accountUids) ? limitData.accountUids : [];
-    const accountCount = Math.max(Number(limitData.accountCount || 0), accountUids.length);
-    const extraSlots = Math.max(0, Number(limitData.extraSlotsApproved || 0));
-    const allowUnlimited = limitData.allowUnlimited === true;
-    const isBlocked = limitData.isBlocked === true;
-    const maxAllowed = allowUnlimited ? 9999 : settings.maxAccountsPerIp + extraSlots;
-    const allowed = !settings.enabled || (!isBlocked && accountCount < maxAllowed);
-    const requestStatus =
-      typeof reqData.status === "string"
-        ? reqData.status
-        : typeof limitData.pendingRequest === "string"
-          ? limitData.pendingRequest
-          : "none";
+      const accountUids: string[] = Array.isArray(limitData.accountUids) ? limitData.accountUids : [];
+      const accountCount = Math.max(Number(limitData.accountCount || 0), accountUids.length);
+      const extraSlots = Math.max(0, Number(limitData.extraSlotsApproved || 0));
+      const allowUnlimited = limitData.allowUnlimited === true;
+      const isBlocked = limitData.isBlocked === true;
+      const maxAllowed = allowUnlimited ? 9999 : settings.maxAccountsPerIp + extraSlots;
+      const allowed = !settings.enabled || (!isBlocked && accountCount < maxAllowed);
+      const requestStatus =
+        typeof reqData.status === "string"
+          ? reqData.status
+          : typeof limitData.pendingRequest === "string"
+            ? limitData.pendingRequest
+            : "none";
 
-    return {
-      status: 200,
-      payload: {
-        allowed,
-        enabled: settings.enabled,
-        isBlocked,
-        accountCount,
-        maxAllowed,
-        allowUnlimited,
-        requestStatus,
-        ipDocId,
-        ipMasked,
-      },
-    };
+      return {
+        status: 200,
+        payload: {
+          allowed,
+          enabled: settings.enabled,
+          isBlocked,
+          accountCount,
+          maxAllowed,
+          allowUnlimited,
+          requestStatus,
+          ipDocId,
+          ipMasked,
+        },
+      };
+    } catch {
+      return {
+        status: 200,
+        payload: {
+          allowed: true,
+          enabled: true,
+          isBlocked: false,
+          accountCount: 0,
+          maxAllowed: 2,
+          allowUnlimited: false,
+          requestStatus: "none",
+          ipDocId,
+          ipMasked,
+          fallbackMode: true,
+        },
+      };
+    }
   }
 
   if (action === "request-permission") {
@@ -172,30 +190,78 @@ export async function handleIpGuardRequest(params: {
       };
     }
 
-    const settings = await getSecurityIpSettings(db);
-    const limitRef = db.collection("ipLimits").doc(ipDocId);
-    const reqRef = db.collection("ipAccessRequests").doc(ipDocId);
+    try {
+      const settings = await getSecurityIpSettings(db);
+      const limitRef = db.collection("ipLimits").doc(ipDocId);
+      const reqRef = db.collection("ipAccessRequests").doc(ipDocId);
 
-    const limitSnap = await limitRef.get();
-    const limitData = limitSnap.exists ? limitSnap.data() || {} : {};
-    const accountUids: string[] = Array.isArray(limitData.accountUids) ? limitData.accountUids : [];
-    const accountCount = Math.max(Number(limitData.accountCount || 0), accountUids.length);
-    const maxAllowed =
-      limitData.allowUnlimited === true
-        ? 9999
-        : settings.maxAccountsPerIp + Math.max(0, Number(limitData.extraSlotsApproved || 0));
+      const limitSnap = await limitRef.get();
+      const limitData = limitSnap.exists ? limitSnap.data() || {} : {};
+      const accountUids: string[] = Array.isArray(limitData.accountUids) ? limitData.accountUids : [];
+      const accountCount = Math.max(Number(limitData.accountCount || 0), accountUids.length);
+      const maxAllowed =
+        limitData.allowUnlimited === true
+          ? 9999
+          : settings.maxAccountsPerIp + Math.max(0, Number(limitData.extraSlotsApproved || 0));
 
-    const existingReq = await reqRef.get();
-    if (existingReq.exists && existingReq.data()?.status === "pending") {
+      const existingReq = await reqRef.get();
+      if (existingReq.exists && existingReq.data()?.status === "pending") {
+        await reqRef.set(
+          {
+            requestedEmail: requestedEmail || existingReq.data()?.requestedEmail || "",
+            requestedUsername: requestedUsername || existingReq.data()?.requestedUsername || "",
+            reason,
+            updatedAt: FieldValue.serverTimestamp(),
+          },
+          { merge: true }
+        );
+        return {
+          status: 200,
+          payload: {
+            ok: true,
+            status: "pending",
+            ipDocId,
+            ipMasked,
+            message: "Your request is already pending Admin approval.",
+          },
+        };
+      }
+
       await reqRef.set(
         {
-          requestedEmail: requestedEmail || existingReq.data()?.requestedEmail || "",
-          requestedUsername: requestedUsername || existingReq.data()?.requestedUsername || "",
+          ip,
+          ipMasked,
+          ipDocId,
+          requestedEmail,
+          requestedUsername,
           reason,
+          accountCount,
+          maxAllowed,
+          status: "pending",
+          adminNote: "",
+          createdAt: existingReq.exists && existingReq.data()?.createdAt ? existingReq.data()?.createdAt : FieldValue.serverTimestamp(),
           updatedAt: FieldValue.serverTimestamp(),
         },
         { merge: true }
       );
+
+      await limitRef.set(
+        {
+          ip,
+          ipMasked,
+          ipDocId,
+          accountCount,
+          accountUids,
+          extraSlotsApproved: Math.max(0, Number(limitData.extraSlotsApproved || 0)),
+          allowUnlimited: limitData.allowUnlimited === true,
+          isBlocked: limitData.isBlocked === true,
+          pendingRequest: "pending",
+          updatedAt: FieldValue.serverTimestamp(),
+          ...(limitSnap.exists ? {} : { createdAt: FieldValue.serverTimestamp() }),
+        },
+        { merge: true }
+      );
+
       return {
         status: 200,
         payload: {
@@ -203,56 +269,18 @@ export async function handleIpGuardRequest(params: {
           status: "pending",
           ipDocId,
           ipMasked,
-          message: "Your request is already pending Admin approval.",
+          message: "Permission request sent to Admin! Once approved, you can create your account.",
+        },
+      };
+    } catch {
+      return {
+        status: 503,
+        payload: {
+          ok: false,
+          error: "Server database credentials are required on the host to submit IP permission requests.",
         },
       };
     }
-
-    await reqRef.set(
-      {
-        ip,
-        ipMasked,
-        ipDocId,
-        requestedEmail,
-        requestedUsername,
-        reason,
-        accountCount,
-        maxAllowed,
-        status: "pending",
-        adminNote: "",
-        createdAt: existingReq.exists && existingReq.data()?.createdAt ? existingReq.data()?.createdAt : FieldValue.serverTimestamp(),
-        updatedAt: FieldValue.serverTimestamp(),
-      },
-      { merge: true }
-    );
-
-    await limitRef.set(
-      {
-        ip,
-        ipMasked,
-        ipDocId,
-        accountCount,
-        accountUids,
-        extraSlotsApproved: Math.max(0, Number(limitData.extraSlotsApproved || 0)),
-        allowUnlimited: limitData.allowUnlimited === true,
-        isBlocked: limitData.isBlocked === true,
-        pendingRequest: "pending",
-        updatedAt: FieldValue.serverTimestamp(),
-        ...(limitSnap.exists ? {} : { createdAt: FieldValue.serverTimestamp() }),
-      },
-      { merge: true }
-    );
-
-    return {
-      status: 200,
-      payload: {
-        ok: true,
-        status: "pending",
-        ipDocId,
-        ipMasked,
-        message: "Permission request sent to Admin! Once approved, you can create your account.",
-      },
-    };
   }
 
   if (action === "register") {
@@ -436,11 +464,23 @@ export async function handleIpGuardRequest(params: {
         },
       };
     } catch (err: any) {
+      const msg = String(err?.message || "");
+      if (err?.code === 7 || msg.includes("PERMISSION_DENIED") || msg.includes("UNAUTHENTICATED")) {
+        return {
+          status: 200,
+          payload: {
+            ok: true,
+            ipDocId,
+            ipMasked,
+            fallbackMode: true,
+          },
+        };
+      }
       return {
         status: 500,
         payload: {
           ok: false,
-          error: err?.message || "IP verification failed",
+          error: msg || "IP verification failed",
         },
       };
     }

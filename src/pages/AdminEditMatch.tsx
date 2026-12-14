@@ -69,6 +69,7 @@ export default function AdminEditMatch({ onPageChange }: AdminEditMatchProps) {
   const [loadingModes, setLoadingModes] = useState(false);
   const [isUploadingImage, setIsUploadingImage] = useState(false);
   const [uploadProgress, setUploadProgress] = useState(0);
+  const [formFeedback, setFormFeedback] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const onPageChangeRef = useRef(onPageChange);
   onPageChangeRef.current = onPageChange;
@@ -203,8 +204,8 @@ export default function AdminEditMatch({ onPageChange }: AdminEditMatchProps) {
             positionPrizeDistribution: data.positionPrizeDistribution || {}
           });
         } else {
-          alert('Match not found');
-          onPageChangeRef.current(Page.ADMIN);
+          setFormFeedback({ type: 'error', text: 'Match not found.' });
+          setTimeout(() => onPageChangeRef.current(Page.ADMIN), 900);
         }
       } catch (e) {
         console.error('Error fetching match:', e);
@@ -366,9 +367,10 @@ export default function AdminEditMatch({ onPageChange }: AdminEditMatchProps) {
     if (!matchId) return;
 
     if (!matchForm.gameId || !matchForm.map) {
-      alert('Please select game and map');
+      setFormFeedback({ type: 'error', text: 'Please select a game and map first.' });
       return;
     }
+    setFormFeedback(null);
 
     setIsProcessing(true);
     try {
@@ -430,10 +432,11 @@ export default function AdminEditMatch({ onPageChange }: AdminEditMatchProps) {
       }
 
       await updateDoc(matchRef, updateData);
-      alert('Match updated successfully!');
-      onPageChange(Page.ADMIN);
-    } catch (e) {
+      setFormFeedback({ type: 'success', text: 'Match updated successfully!' });
+      setTimeout(() => onPageChange(Page.ADMIN), 650);
+    } catch (e: any) {
       console.error("Error updating match:", e);
+      setFormFeedback({ type: 'error', text: e?.message || 'Failed to update match.' });
       handleFirestoreError(e, OperationType.UPDATE, `matches/${matchId}`);
     } finally {
       setIsProcessing(false);
@@ -1009,6 +1012,18 @@ export default function AdminEditMatch({ onPageChange }: AdminEditMatchProps) {
               </div>
             )}
           </div>
+
+          {formFeedback && (
+            <div
+              className={`mt-4 p-3.5 rounded-2xl border text-xs font-bold ${
+                formFeedback.type === 'success'
+                  ? 'bg-emerald-500/15 border-emerald-500/35 text-emerald-300'
+                  : 'bg-red-500/15 border-red-500/35 text-red-300'
+              }`}
+            >
+              {formFeedback.text}
+            </div>
+          )}
 
           <button 
             type="submit"

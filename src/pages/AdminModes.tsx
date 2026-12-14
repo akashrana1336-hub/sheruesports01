@@ -102,6 +102,8 @@ export default function AdminModes({ onPageChange, embedded = false, initialGame
   const [isSeeding, setIsSeeding] = useState(false);
   const [uploadProgress, setUploadProgress] = useState(0);
   const [searchTerm, setSearchTerm] = useState('');
+  const [modesFeedback, setModesFeedback] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
+  const [showSeedConfirm, setShowSeedConfirm] = useState(false);
   const fileInputRef = React.useRef<HTMLInputElement>(null);
 
   // Listen to live games list
@@ -166,9 +168,14 @@ export default function AdminModes({ onPageChange, embedded = false, initialGame
   }, [selectedGameId]);
 
   // Quick Seed Default Modes for this Game
-  const handleSeedDefaults = async () => {
-    if (!confirm(`Do you want to initialize standard preset game modes for ${selectedGameId}?`)) return;
+  const handleSeedDefaults = () => {
+    setShowSeedConfirm(true);
+  };
+
+  const confirmSeedDefaults = async () => {
+    setShowSeedConfirm(false);
     setIsSeeding(true);
+    setModesFeedback(null);
     try {
       const batch = writeBatch(db);
       DEFAULT_PRESET_MODES.forEach((mode, i) => {
@@ -181,9 +188,10 @@ export default function AdminModes({ onPageChange, embedded = false, initialGame
         }, { merge: true });
       });
       await batch.commit();
-      alert('Preset game modes added successfully!');
-    } catch (err) {
+      setModesFeedback({ type: 'success', text: `Preset game modes added for ${selectedGameId}!` });
+    } catch (err: any) {
       console.error("Error seeding modes:", err);
+      setModesFeedback({ type: 'error', text: err?.message || 'Failed to add preset modes.' });
       handleFirestoreError(err, OperationType.WRITE, 'gameModes');
     } finally {
       setIsSeeding(false);
@@ -234,15 +242,16 @@ export default function AdminModes({ onPageChange, embedded = false, initialGame
 
   const handleSave = async () => {
     if (!editingMode?.title?.trim()) {
-      alert('Please enter a Mode Title');
+      setModesFeedback({ type: 'error', text: 'Please enter a Mode Title.' });
       return;
     }
 
     const rawId = (editingMode.id || generateSlug(editingMode.title)).trim();
     if (!rawId) {
-      alert('Please enter a valid Mode ID');
+      setModesFeedback({ type: 'error', text: 'Please enter a valid Mode ID.' });
       return;
     }
+    setModesFeedback(null);
 
     setIsSaving(true);
     try {
@@ -354,6 +363,18 @@ export default function AdminModes({ onPageChange, embedded = false, initialGame
       )}
 
       <section className={embedded ? 'space-y-5' : 'px-5 py-6 space-y-6'}>
+        {modesFeedback && (
+          <div
+            className={`p-3 rounded-2xl border text-xs font-bold flex items-center justify-between gap-2 ${
+              modesFeedback.type === 'success'
+                ? 'bg-emerald-500/15 border-emerald-500/35 text-emerald-300'
+                : 'bg-red-500/15 border-red-500/35 text-red-300'
+            }`}
+          >
+            <span>{modesFeedback.text}</span>
+            <button type="button" onClick={() => setModesFeedback(null)} className="px-1 font-bold">&times;</button>
+          </div>
+        )}
         {/* Game Selector */}
         <div className="flex gap-2 overflow-x-auto pb-1 no-scrollbar">
           {gamesList.map(game => (
@@ -724,6 +745,41 @@ export default function AdminModes({ onPageChange, embedded = false, initialGame
                   className="bg-red-600 hover:bg-red-700 py-3 rounded-xl text-white font-black uppercase tracking-widest text-[10px] transition-all active:scale-95 disabled:opacity-50 shadow-lg shadow-red-600/20 flex items-center justify-center gap-2"
                 >
                   {isDeleting ? <Loader2 size={14} className="animate-spin" /> : 'Yes, Delete'}
+                </button>
+              </div>
+            </motion.div>
+          </div>
+        )}
+
+        {/* Preset Seed Confirmation Modal */}
+        {showSeedConfirm && (
+          <div className="fixed inset-0 z-[60] flex items-center justify-center p-4 bg-black/90 backdrop-blur-md">
+            <motion.div
+              initial={{ scale: 0.95, opacity: 0 }}
+              animate={{ scale: 1, opacity: 1 }}
+              exit={{ scale: 0.95, opacity: 0 }}
+              className="relative w-full max-w-sm bg-neutral-900 border border-white/10 rounded-3xl p-6 shadow-2xl text-center space-y-4"
+            >
+              <h3 className="text-base font-black uppercase tracking-tight text-white">
+                Initialize Preset Modes?
+              </h3>
+              <p className="text-xs text-neutral-300 leading-relaxed">
+                Add standard preset game modes for <span className="font-bold text-purple-300">{selectedGameId}</span>?
+              </p>
+              <div className="grid grid-cols-2 gap-3">
+                <button
+                  type="button"
+                  onClick={() => setShowSeedConfirm(false)}
+                  className="bg-neutral-800 hover:bg-neutral-700 py-3 rounded-xl text-neutral-300 font-bold text-xs"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  onClick={confirmSeedDefaults}
+                  className="bg-purple-600 hover:bg-purple-500 py-3 rounded-xl text-white font-black uppercase text-xs"
+                >
+                  Add Presets
                 </button>
               </div>
             </motion.div>

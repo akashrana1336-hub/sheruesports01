@@ -73,6 +73,7 @@ export default function AdminCreateMatch({ onPageChange }: AdminCreateMatchProps
   const [loadingModes, setLoadingModes] = useState(false);
   const [isUploadingImage, setIsUploadingImage] = useState(false);
   const [uploadProgress, setUploadProgress] = useState(0);
+  const [formFeedback, setFormFeedback] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   const [matchForm, setMatchForm] = useState({
@@ -220,7 +221,7 @@ export default function AdminCreateMatch({ onPageChange }: AdminCreateMatchProps
               positionPrizeDistribution: data.positionPrizeDistribution || {}
             });
           } else {
-            alert('Original match not found for duplication');
+            setFormFeedback({ type: 'error', text: 'Original match not found for duplication.' });
           }
         } catch (e) {
           console.error('Error fetching match for duplication:', e);
@@ -383,9 +384,10 @@ export default function AdminCreateMatch({ onPageChange }: AdminCreateMatchProps
     e.preventDefault();
 
     if (!matchForm.gameId || !matchForm.map) {
-      alert('Please select game and map');
+      setFormFeedback({ type: 'error', text: 'Please select a game and map first.' });
       return;
     }
+    setFormFeedback(null);
 
     setIsProcessing(true);
     try {
@@ -468,10 +470,11 @@ export default function AdminCreateMatch({ onPageChange }: AdminCreateMatchProps
         transaction.set(counterRef, { matchCount: newMatchNumber }, { merge: true });
       });
 
-      alert('Match created successfully!');
-      onPageChange(Page.ADMIN);
-    } catch (e) {
+      setFormFeedback({ type: 'success', text: 'Match created & published successfully!' });
+      setTimeout(() => onPageChange(Page.ADMIN), 650);
+    } catch (e: any) {
       console.error("Error creating match:", e);
+      setFormFeedback({ type: 'error', text: e?.message || 'Failed to create match.' });
       handleFirestoreError(e, OperationType.CREATE, 'matches');
     } finally {
       setIsProcessing(false);
@@ -1015,6 +1018,18 @@ export default function AdminCreateMatch({ onPageChange }: AdminCreateMatchProps
               </div>
             )}
           </div>
+
+          {formFeedback && (
+            <div
+              className={`mt-4 p-3.5 rounded-2xl border text-xs font-bold ${
+                formFeedback.type === 'success'
+                  ? 'bg-emerald-500/15 border-emerald-500/35 text-emerald-300'
+                  : 'bg-red-500/15 border-red-500/35 text-red-300'
+              }`}
+            >
+              {formFeedback.text}
+            </div>
+          )}
 
           <button 
             type="submit"

@@ -62,33 +62,24 @@ service cloud.firestore {
              (!('upiId' in data) || (data.upiId is string && data.upiId.size() <= 120));
     }
 
-    function isValidApkRelease(data) {
-      return data.keys().hasAll([
-               'releaseId', 'fileName', 'packageName', 'versionName',
-               'versionCode', 'sha256Fingerprint', 'sizeBytes', 'chunkCount', 'chunkSize', 'createdAt'
-             ]) &&
-             data.keys().hasOnly([
-               'releaseId', 'fileName', 'packageName', 'versionName',
-               'versionCode', 'sha256Fingerprint', 'sizeBytes', 'chunkCount', 'chunkSize', 'createdAt'
-             ]) &&
-             data.releaseId is string && data.releaseId.size() >= 3 && data.releaseId.size() <= 128 &&
-             data.fileName is string && data.fileName.size() >= 4 && data.fileName.size() <= 120 &&
-             data.packageName is string && data.packageName.size() >= 3 && data.packageName.size() <= 128 &&
-             data.versionName is string && data.versionName.size() >= 1 && data.versionName.size() <= 40 &&
-             data.versionCode is int && data.versionCode >= 1 &&
-             data.sha256Fingerprint is string && data.sha256Fingerprint.size() <= 128 &&
-             data.sizeBytes is int && data.sizeBytes >= 1000 && data.sizeBytes <= 25000000 &&
-             data.chunkCount is int && data.chunkCount >= 1 && data.chunkCount <= 80 &&
-             data.chunkSize is int && data.chunkSize >= 1000 && data.chunkSize <= 1000000 &&
-             data.createdAt == request.time;
-    }
-
-    function isValidApkChunk(data) {
-      return data.keys().hasAll(['releaseId', 'index', 'data']) &&
-             data.keys().hasOnly(['releaseId', 'index', 'data']) &&
-             data.releaseId is string && data.releaseId.size() >= 3 && data.releaseId.size() <= 128 &&
-             data.index is int && data.index >= 0 && data.index < 80 &&
-             data.data is string && data.data.size() > 0 && data.data.size() <= 750000;
+    function isValidNotification(data) {
+      return data.keys().hasAll(['title', 'message', 'type', 'audience']) &&
+             data.title is string && data.title.size() >= 1 && data.title.size() <= 160 &&
+             data.message is string && data.message.size() >= 1 && data.message.size() <= 800 &&
+             data.type in ['deposit', 'withdrawal', 'win', 'refund', 'reward', 'room_creds', 'tournament', 'offer', 'wallet', 'fairplay', 'alert'] &&
+             data.audience in ['all', 'match', 'user'] &&
+             (!('amount' in data) || (data.amount is number && data.amount >= 0 && data.amount <= 10000000)) &&
+             (!('targetUserId' in data) || (data.targetUserId is string && data.targetUserId.size() <= 128)) &&
+             (!('targetUsername' in data) || (data.targetUsername is string && data.targetUsername.size() <= 120)) &&
+             (!('targetMatchId' in data) || (data.targetMatchId is string && data.targetMatchId.size() <= 128)) &&
+             (!('targetMatchTitle' in data) || (data.targetMatchTitle is string && data.targetMatchTitle.size() <= 200)) &&
+             (!('actionPage' in data) || (data.actionPage is string && data.actionPage.size() <= 80)) &&
+             (!('actionUrl' in data) || (data.actionUrl is string && data.actionUrl.size() <= 500)) &&
+             (!('actionText' in data) || (data.actionText is string && data.actionText.size() <= 80)) &&
+             (!('imageUrl' in data) || (data.imageUrl is string && data.imageUrl.size() <= 350000)) &&
+             (!('createdBy' in data) || (data.createdBy is string && data.createdBy.size() <= 128)) &&
+             (!('createdAtMs' in data) || data.createdAtMs is number) &&
+             (!('readBy' in data) || (data.readBy is list && data.readBy.size() <= 50));
     }
 
     function isValidIpLimit(data) {
@@ -321,9 +312,9 @@ service cloud.firestore {
       allow delete: if false;
     }
 
-    // App Settings: Global configs (apk_release is publicly readable for /invite/:refCode APK auto-download)
+    // App Settings: Global configs
     match /appSettings/{settingId} {
-      allow get: if isValidId(settingId) && (isSignedIn() || settingId == 'apk_release');
+      allow get: if isValidId(settingId) && isSignedIn();
       allow list: if isSignedIn();
       allow write: if isAdmin() && isValidId(settingId);
     }
@@ -354,15 +345,47 @@ service cloud.firestore {
       allow delete: if isAdmin() && isValidId(gatewayId);
     }
 
-    // Notifications: Push alerts & broadcast messages
+    // Notifications: Event, match, financial, and admin broadcast alerts
     match /notifications/{notificationId} {
-      allow get: if isSignedIn() && isValidId(notificationId);
-      allow list: if isSignedIn();
-      allow create, delete: if isAdmin() && isValidId(notificationId);
+      allow get: if isSignedIn() && isValidId(notificationId) && (
+        isAdmin() ||
+        resource.data.audience == 'all' ||
+        resource.data.audience == 'match' ||
+        resource.data.targetUserId == request.auth.uid
+      );
+      allow list: if isSignedIn() && (
+        isAdmin() ||
+        resource.data.audience == 'all' ||
+        resource.data.audience == 'match' ||
+        resource.data.targetUserId == request.auth.uid
+      );
+      allow create: if isValidId(notificationId) && isValidNotification(request.resource.data) && (
+        isAdmin() ||
+        (
+          isNotBanned() &&
+          request.resource.data.audience == 'user' &&
+          request.resource.data.targetUserId == request.auth.uid &&
+          request.resource.data.type in ['deposit', 'withdrawal', 'tournament', 'reward', 'offer', 'wallet', 'alert']
+        ) ||
+        (
+          isNotBanned() &&
+          request.resource.data.audience == 'user' &&
+          request.resource.data.type in ['reward', 'offer', 'wallet'] &&
+          get(/databases/$(database)/documents/users/$(request.auth.uid)).data.get('referralClaimed', false) == false &&
+          getAfter(/databases/$(database)/documents/users/$(request.auth.uid)).data.get('referralClaimed', false) == true
+        )
+      );
       allow update: if isValidId(notificationId) && (
         isAdmin() ||
-        (isSignedIn() && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['readBy']))
+        (
+          isSignedIn() &&
+          request.resource.data.diff(resource.data).affectedKeys().hasOnly(['readBy']) &&
+          request.resource.data.readBy is list &&
+          request.resource.data.readBy.size() <= 2000 &&
+          request.auth.uid in request.resource.data.readBy
+        )
       );
+      allow delete: if isAdmin() && isValidId(notificationId);
     }
 
     // Legacy/Mirror support for tournaments
@@ -385,22 +408,6 @@ service cloud.firestore {
     // Connectivity test doc
     match /test/{docId} {
       allow get: if isSignedIn();
-    }
-
-    // APK Releases: Cloud-hosted APK manifests (single-doc get by ID for installer/API, no listing, admin-only write)
-    match /apkReleases/{releaseId} {
-      allow get: if isValidId(releaseId);
-      allow list: if false;
-      allow create, update: if isAdmin() && isValidId(releaseId) && isValidApkRelease(request.resource.data);
-      allow delete: if isAdmin() && isValidId(releaseId);
-    }
-
-    // APK Chunks: Chunked base64 APK parts (single-doc get by ID for installer/API, no listing, admin-only write)
-    match /apkChunks/{chunkId} {
-      allow get: if isValidId(chunkId);
-      allow list: if false;
-      allow create, update: if isAdmin() && isValidId(chunkId) && isValidApkChunk(request.resource.data);
-      allow delete: if isAdmin() && isValidId(chunkId);
     }
 
     // IP Limits: Server-tracked multi-account IP counters & Admin slot overrides (Admin-only client access)

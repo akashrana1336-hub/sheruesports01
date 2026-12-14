@@ -15,12 +15,19 @@ const DEFAULT_FIREBASE_CONFIG = {
   measurementId: "G-GRFZ3JVN7V"
 };
 
-export function hasAdminCredentials(): boolean {
-  return Boolean(
-    process.env.FIREBASE_SERVICE_ACCOUNT_KEY?.trim() ||
-      process.env.K_SERVICE ||
-      process.env.FUNCTION_TARGET
-  );
+export function hasAdminCredentials(targetProjectId?: string): boolean {
+  if (process.env.FIREBASE_SERVICE_ACCOUNT_KEY?.trim()) {
+    return true;
+  }
+  const hasRuntimeIdentity = Boolean(process.env.K_SERVICE || process.env.FUNCTION_TARGET);
+  if (!hasRuntimeIdentity) {
+    return false;
+  }
+  const runtimeProject =
+    process.env.GOOGLE_CLOUD_PROJECT ||
+    process.env.GCP_PROJECT ||
+    "";
+  return Boolean(runtimeProject && targetProjectId && runtimeProject === targetProjectId);
 }
 
 function parseServiceAccount(rawKey: string): any {
@@ -54,7 +61,6 @@ export function getFirebaseAdmin() {
   }
 
   const projectId =
-    process.env.GOOGLE_CLOUD_PROJECT ||
     process.env.FIREBASE_PROJECT_ID ||
     firebaseConfig.projectId ||
     "sheru-esports";
@@ -64,7 +70,7 @@ export function getFirebaseAdmin() {
     firebaseConfig.firestoreDatabaseId ||
     "(default)";
 
-  if (!hasAdminCredentials()) {
+  if (!hasAdminCredentials(projectId)) {
     return { app: null, db: null, projectId, databaseId, FieldValue };
   }
 

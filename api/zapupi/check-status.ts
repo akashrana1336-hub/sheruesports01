@@ -5,7 +5,9 @@ import {
   verifyCallerIdToken,
   fetchZapUpiConfigViaRest,
   fetchTransactionViaRest,
-  updateTransactionStatusViaRest
+  updateTransactionStatusViaRest,
+  buildDepositNotifDocIdRest,
+  createDepositNotificationViaRest
 } from "./lib/firestore-rest.js";
 import { interpretZapUpiResponse } from "./lib/zapupi-status.js";
 
@@ -261,11 +263,45 @@ export default async function handler(req: any, res: any) {
               "wallet.deposit": FieldValueObj.increment(gatewayAmount),
               "stats.totalDeposited": FieldValueObj.increment(gatewayAmount)
             });
+
+            const amtText = gatewayAmount.toLocaleString("en-IN");
+            const utrPart = utr ? ` (UTR: ${utr})` : "";
+            const notifRef = db.collection("notifications").doc(buildDepositNotifDocIdRest(order_id));
+            t.set(
+              notifRef,
+              {
+                title: `Deposit Successful: ₹${amtText}`,
+                message: `₹${amtText} has been added to your Deposit Wallet via ZapUPI${utrPart}.`,
+                type: "deposit",
+                audience: "user",
+                amount: gatewayAmount,
+                targetUserId: userId,
+                actionPage: "wallet",
+                actionText: "View Wallet",
+                readBy: [],
+                createdAt: FieldValueObj.serverTimestamp(),
+                createdAtMs: Date.now()
+              },
+              { merge: true }
+            );
             walletCredited = true;
           });
         } catch (dbErr: any) {
           console.warn("[ZapUPI Status Check] Firestore credit notice:", dbErr?.message);
         }
+      }
+
+      if (userId) {
+        await createDepositNotificationViaRest({
+          projectId: resolvedProjectId,
+          databaseId: resolvedDatabaseId,
+          idToken,
+          orderId: order_id,
+          userId,
+          amount: gatewayAmount,
+          outcome: "completed",
+          utr
+        }).catch(() => {});
       }
 
       return res.json({
@@ -297,9 +333,29 @@ export default async function handler(req: any, res: any) {
                 title: cancelTitle,
                 updatedAt: FieldValueObj.serverTimestamp()
               });
+              const amt = Number(fresh.data()?.amount || originalAmount || 0);
+              const amtText = amt > 0 ? ` of ₹${amt.toLocaleString("en-IN")}` : "";
+              const notifRef = db.collection("notifications").doc(buildDepositNotifDocIdRest(order_id));
+              t.set(
+                notifRef,
+                {
+                  title: "Deposit Failed / Cancelled",
+                  message: `Your ZapUPI deposit${amtText} could not be completed. No money was charged.`,
+                  type: "alert",
+                  audience: "user",
+                  amount: amt,
+                  targetUserId: fresh.data()?.userId || userId,
+                  actionPage: "wallet",
+                  actionText: "Check Wallet",
+                  readBy: [],
+                  createdAt: FieldValueObj.serverTimestamp(),
+                  createdAtMs: Date.now()
+                },
+                { merge: true }
+              );
+              markedCancelled = true;
             }
           });
-          markedCancelled = true;
         } catch {
           // Fall back to REST update below
         }
@@ -314,6 +370,15 @@ export default async function handler(req: any, res: any) {
           status: "failed",
           title: cancelTitle
         });
+        await createDepositNotificationViaRest({
+          projectId: resolvedProjectId,
+          databaseId: resolvedDatabaseId,
+          idToken,
+          orderId: order_id,
+          userId,
+          amount: originalAmount,
+          outcome: "failed"
+        }).catch(() => {});
       }
 
       return res.json({

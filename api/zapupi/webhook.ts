@@ -1,6 +1,7 @@
 import crypto from "crypto";
 import axios from "axios";
 import { getFirebaseAdmin } from "./lib/firebase-admin.js";
+import { buildDepositNotifDocIdRest } from "./lib/firestore-rest.js";
 import { interpretZapUpiResponse } from "./lib/zapupi-status.js";
 
 function getSafeZapUpiBaseUrl(): string | null {
@@ -214,6 +215,28 @@ export default async function handler(req: any, res: any) {
             "wallet.deposit": FieldValueObj.increment(verifiedAmount),
             "stats.totalDeposited": FieldValueObj.increment(verifiedAmount)
           });
+
+          const utrVal = String(verifiedGatewayData?.utr || verifiedGatewayData?.result?.utr || utrFinal);
+          const amtText = verifiedAmount.toLocaleString("en-IN");
+          const utrPart = utrVal ? ` (UTR: ${utrVal})` : "";
+          const notifRef = db.collection("notifications").doc(buildDepositNotifDocIdRest(orderIdFinal));
+          t.set(
+            notifRef,
+            {
+              title: `Deposit Successful: ₹${amtText}`,
+              message: `₹${amtText} has been added to your Deposit Wallet via ZapUPI${utrPart}.`,
+              type: "deposit",
+              audience: "user",
+              amount: verifiedAmount,
+              targetUserId: userId,
+              actionPage: "wallet",
+              actionText: "View Wallet",
+              readBy: [],
+              createdAt: FieldValueObj.serverTimestamp(),
+              createdAtMs: Date.now()
+            },
+            { merge: true }
+          );
         });
       }
     } else if (
@@ -222,6 +245,27 @@ export default async function handler(req: any, res: any) {
       transData.status !== "completed"
     ) {
       await transRef.update({ status: "failed", title: "Deposit Failed (ZapUPI)", updatedAt: FieldValueObj.serverTimestamp() });
+      const amt = Number(expectedAmount || amountFinal || 0);
+      const amtText = amt > 0 ? ` of ₹${amt.toLocaleString("en-IN")}` : "";
+      await db
+        .collection("notifications")
+        .doc(buildDepositNotifDocIdRest(orderIdFinal))
+        .set(
+          {
+            title: "Deposit Failed / Cancelled",
+            message: `Your ZapUPI deposit${amtText} failed. No money was charged from your wallet.`,
+            type: "alert",
+            audience: "user",
+            amount: amt,
+            targetUserId: userId,
+            actionPage: "wallet",
+            actionText: "Check Wallet",
+            readBy: [],
+            createdAt: FieldValueObj.serverTimestamp(),
+            createdAtMs: Date.now()
+          },
+          { merge: true }
+        );
     }
 
     return res.status(200).send("OK");

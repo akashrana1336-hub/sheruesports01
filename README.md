@@ -1,19 +1,9 @@
-# Sheru Esports — Android APK Build Project
-Package Name: com.sheruesports.app
-Version: 1.0.3 (Code 4)
-Live App URL: https://ais-pre-47fdilbywajjegjbge2vnl-147859268228.asia-northeast1.run.app
+# Sheru Esports
 
-## Option 1: Build APK Automatically on GitHub (Free, No PC Required)
-1. Upload / unzip these files to a GitHub repository (or use the Admin Panel -> APK Builder -> GitHub Cloud Build).
-2. Open the repository on GitHub -> Actions tab -> "Build Android APK" -> Run workflow.
-3. After ~2 minutes, download "sheru-esports-v1.0.3.apk" directly from the Workflow Artifacts or Releases tab!
+Competitive mobile esports tournament platform powered by React, Vite, Express, and Firebase.
 
-## Option 2: Build APK in Android Studio (Windows / Mac / Linux)
-1. Unzip this folder and open it in Android Studio.
-2. Wait for Gradle Sync (Gradle 8.7) to finish.
-3. Click Build -> Build Bundle(s) / APK(s) -> Build APK(s) (or Generate Signed Bundle / APK).
-
-## Built-in Native Features Enabled
-- Native Notification Bridge (SheruAndroidBridge): Room ID, Password & Admin Alerts appear directly in Android Status Bar (ENABLED)
-- File & Image Chooser: Profile DP & Admin image uploads (ENABLED)
-- UPI & Social Deep Links: ZapUPI, Cashfree, WhatsApp & Telegram links open natively (ENABLED)
+## Features
+- Daily Battle Royale, Clash Squad, and Lone Wolf custom room tournaments
+- Wallet management with ZapUPI deposits, withdrawals, gift cards, and referral rewards
+- Real-time notifications for deposits, withdrawals, Room ID & Password announcements, match results, refunds, and admin broadcasts
+- Installable Web App (PWA) with live browser/status-bar notifications and service worker support

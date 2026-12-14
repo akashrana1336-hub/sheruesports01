@@ -16,6 +16,7 @@ import { doc, serverTimestamp, setDoc } from 'firebase/firestore';
 import { paymentService } from '../services/paymentService';
 import { useBranding } from '../context/BrandingContext';
 import { openExternalSafely } from '../utils/mobileNotificationHelper';
+import { notifyDepositOutcome } from '../utils/notificationService';
 
 interface AddMoneyProps {
   onPageChange: (page: Page) => void;
@@ -65,6 +66,15 @@ export default function AddMoney({ onPageChange }: AddMoneyProps) {
         if (!data) return false;
 
         if (data.status === 'success') {
+          if (auth.currentUser?.uid) {
+            void notifyDepositOutcome({
+              userId: auth.currentUser.uid,
+              orderId,
+              amount: Number(data.amount || numericAmount || 0),
+              status: 'completed',
+              utr: data.utr,
+            });
+          }
           clearSavedOrder();
           setPollingActive(false);
           setPollingOrderId(null);
@@ -78,6 +88,14 @@ export default function AddMoney({ onPageChange }: AddMoneyProps) {
         }
 
         if (data.status === 'failed' || data.status === 'cancelled') {
+          if (auth.currentUser?.uid) {
+            void notifyDepositOutcome({
+              userId: auth.currentUser.uid,
+              orderId,
+              amount: Number(data.amount || numericAmount || 0),
+              status: 'failed',
+            });
+          }
           clearSavedOrder();
           setPollingActive(false);
           setPollingOrderId(null);
@@ -91,7 +109,7 @@ export default function AddMoney({ onPageChange }: AddMoneyProps) {
       }
       return false;
     },
-    [clearSavedOrder, navigate]
+    [clearSavedOrder, navigate, numericAmount]
   );
 
   // If browser/WebView navigated to ZapUPI in the same tab and user pressed Back to return here,
@@ -107,6 +125,7 @@ export default function AddMoney({ onPageChange }: AddMoneyProps) {
         clearSavedOrder();
         return;
       }
+      const savedAmount = Number(saved?.amount || 0);
       clearSavedOrder();
       setManualChecking(true);
       paymentService
@@ -114,12 +133,29 @@ export default function AddMoney({ onPageChange }: AddMoneyProps) {
         .then((res) => {
           if (!active) return;
           if (res?.status === 'success') {
+            if (auth.currentUser?.uid) {
+              void notifyDepositOutcome({
+                userId: auth.currentUser.uid,
+                orderId: savedOrderId,
+                amount: Number(res?.amount || savedAmount || 0),
+                status: 'completed',
+                utr: res?.utr,
+              });
+            }
             if (res.walletCredited === false) {
               navigate(`/wallet?payment=pending_credit&order_id=${encodeURIComponent(savedOrderId)}`);
             } else {
               navigate('/wallet?payment=success');
             }
           } else {
+            if (auth.currentUser?.uid) {
+              void notifyDepositOutcome({
+                userId: auth.currentUser.uid,
+                orderId: savedOrderId,
+                amount: savedAmount,
+                status: 'failed',
+              });
+            }
             setErrorMessage('Payment cancelled because you returned without completing payment. No amount was credited.');
           }
         })
@@ -266,6 +302,15 @@ export default function AddMoney({ onPageChange }: AddMoneyProps) {
       try {
         const res = await paymentService.cancelZapUpiOrder(orderIdToCancel);
         if (res?.status === 'success') {
+          if (auth.currentUser?.uid) {
+            void notifyDepositOutcome({
+              userId: auth.currentUser.uid,
+              orderId: orderIdToCancel,
+              amount: Number(res?.amount || numericAmount || 0),
+              status: 'completed',
+              utr: res?.utr,
+            });
+          }
           if (res.walletCredited === false) {
             navigate(`/wallet?payment=pending_credit&order_id=${encodeURIComponent(orderIdToCancel)}`);
           } else {
@@ -273,8 +318,24 @@ export default function AddMoney({ onPageChange }: AddMoneyProps) {
           }
           return;
         }
+        if (auth.currentUser?.uid) {
+          void notifyDepositOutcome({
+            userId: auth.currentUser.uid,
+            orderId: orderIdToCancel,
+            amount: Number(numericAmount || 0),
+            status: 'failed',
+          });
+        }
         setErrorMessage('Payment cancelled. No amount was added to your wallet.');
       } catch {
+        if (auth.currentUser?.uid && orderIdToCancel) {
+          void notifyDepositOutcome({
+            userId: auth.currentUser.uid,
+            orderId: orderIdToCancel,
+            amount: Number(numericAmount || 0),
+            status: 'failed',
+          });
+        }
         setErrorMessage('Payment cancelled. No amount was added to your wallet.');
       } finally {
         setManualChecking(false);

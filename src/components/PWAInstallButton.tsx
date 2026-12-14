@@ -1,7 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { Download, Smartphone, X, Share } from 'lucide-react';
 import { usePWAInstall } from '../hooks/usePWAInstall';
-import { isRunningInsideApk } from '../utils/mobileNotificationHelper';
 
 interface PWAInstallButtonProps {
   variant?: 'pill' | 'full';
@@ -15,7 +14,7 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({
   const { isInstallable, isInstalled, isIOS, install } = usePWAInstall();
   const [showGuide, setShowGuide] = useState(false);
 
-  if (isInstalled || isRunningInsideApk()) {
+  if (isInstalled) {
     return null;
   }
 

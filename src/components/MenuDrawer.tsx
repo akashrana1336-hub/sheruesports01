@@ -145,7 +145,7 @@ export default function MenuDrawer({
     {
       id: 'referral',
       label: 'Share App & Earn',
-      desc: 'Share APK invite link & earn instant cash',
+      desc: 'Share invite link & earn instant cash',
       icon: Gift,
       color: 'bg-pink-600/20 text-pink-400 border-pink-500/30',
       action: () => {

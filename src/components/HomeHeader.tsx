@@ -1,12 +1,11 @@
 import React, { useState, useEffect } from 'react';
 import { Bell } from 'lucide-react';
 import { Page, User } from '../types';
-import { db } from '../lib/firebase';
-import { collection, onSnapshot, query, limit, orderBy } from 'firebase/firestore';
 import SafeImage from './SafeImage';
 import AppCurrencyBadge from './AppCurrencyBadge';
 import { useBranding } from '../context/BrandingContext';
 import { formatBalanceNumber } from '../utils/formatBalance';
+import { subscribeUserNotifications } from '../utils/notificationService';
 
 interface HomeHeaderProps {
   user: User;
@@ -21,38 +20,24 @@ export default function HomeHeader({ user, joinedMatchIds = [], onPageChange, on
   const totalBalance = (user?.wallet?.deposit || 0) + (user?.wallet?.winnings || 0) + (user?.wallet?.bonus || 0);
   const [unreadCount, setUnreadCount] = useState(0);
 
-  useEffect(() => {
-    if (!user?.id) return;
+  const joinedMatchIdsKey = joinedMatchIds.slice().sort().join(',');
 
-    const q = query(collection(db, 'notifications'), orderBy('createdAt', 'desc'), limit(25));
-    const unsub = onSnapshot(q, (snapshot) => {
-      if (!user?.id) {
-        setUnreadCount(0);
-        return;
-      }
-      let unread = 0;
-      snapshot.docs.forEach((docSnap) => {
-        const data = docSnap.data();
-        const isForUser =
-          !data.audience || data.audience === 'all'
-            ? true
-            : data.audience === 'match'
-            ? Boolean(data.targetMatchId && joinedMatchIds.includes(data.targetMatchId))
-            : data.audience === 'user'
-            ? Boolean(data.targetUserId && data.targetUserId === user.id)
-            : false;
-        if (!isForUser) return;
-        if (!data.readBy || !data.readBy.includes(user.id)) {
-          unread++;
-        }
-      });
+  useEffect(() => {
+    if (!user?.id) {
+      setUnreadCount(0);
+      return;
+    }
+
+    const currentUserId = user.id;
+    const unsub = subscribeUserNotifications(currentUserId, joinedMatchIds, (event) => {
+      const unread = event.items.filter(
+        (item) => !item.readBy || !item.readBy.includes(currentUserId)
+      ).length;
       setUnreadCount(unread);
-    }, () => {
-      // ignore
     });
 
     return () => unsub();
-  }, [user?.id, JSON.stringify(joinedMatchIds)]);
+  }, [user?.id, joinedMatchIdsKey]);
 
   return (
     <header className="px-4 pt-2.5 pb-1">

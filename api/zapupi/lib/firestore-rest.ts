@@ -309,3 +309,79 @@ export async function updateTransactionStatusViaRest(params: {
     return false;
   }
 }
+
+export function buildDepositNotifDocIdRest(orderId: string): string {
+  const parts = String(orderId || "").split("_");
+  const parsedTs = parts.length >= 2 && parts[0] === "zap" ? Number(parts[1]) : NaN;
+  const tsMs =
+    Number.isFinite(parsedTs) && parsedTs > 1_600_000_000_000 && parsedTs < 9_999_999_999_999
+      ? parsedTs
+      : Date.now();
+  const rev = String(Math.max(0, 9999999999999 - Math.floor(tsMs))).padStart(13, "0");
+  const cleanOrder = String(orderId || "")
+    .replace(/[^a-zA-Z0-9_-]/g, "")
+    .slice(0, 90);
+  return `00_${rev}_dep_${cleanOrder}`;
+}
+
+export async function createDepositNotificationViaRest(params: {
+  projectId: string;
+  databaseId: string;
+  idToken: string;
+  orderId: string;
+  userId: string;
+  amount: number;
+  outcome: "completed" | "failed";
+  utr?: string;
+}): Promise<boolean> {
+  const { projectId, databaseId, idToken, orderId, userId, amount, outcome, utr } = params;
+  if (!idToken || !orderId || !userId) return false;
+
+  const baseUrl = getFirestoreBaseUrl(projectId, databaseId);
+  const notifId = buildDepositNotifDocIdRest(orderId);
+  const nowMs = Date.now();
+  const nowIso = new Date(nowMs).toISOString();
+  const amtText = Number(amount || 0).toLocaleString("en-IN");
+  const isSuccess = outcome === "completed";
+  const utrPart = utr ? ` (UTR: ${utr})` : "";
+
+  const fields: Record<string, any> = {
+    title: {
+      stringValue: isSuccess ? `Deposit Successful: ₹${amtText}` : "Deposit Failed / Cancelled"
+    },
+    message: {
+      stringValue: isSuccess
+        ? `₹${amtText} has been added to your Deposit Wallet via ZapUPI${utrPart}.`
+        : `Your ZapUPI deposit${amount ? ` of ₹${amtText}` : ""} could not be completed. No money was charged.`
+    },
+    type: { stringValue: isSuccess ? "deposit" : "alert" },
+    audience: { stringValue: "user" },
+    targetUserId: { stringValue: userId },
+    actionPage: { stringValue: "wallet" },
+    actionText: { stringValue: isSuccess ? "View Wallet" : "Check Wallet" },
+    readBy: { arrayValue: { values: [] } },
+    createdAt: { timestampValue: nowIso },
+    createdAtMs: { integerValue: String(nowMs) }
+  };
+  if (Number.isFinite(amount) && amount >= 0) {
+    fields.amount = { doubleValue: amount };
+  }
+
+  try {
+    await axios.patch(
+      `${baseUrl}/notifications/${encodeURIComponent(notifId)}?currentDocument.exists=false`,
+      { fields },
+      {
+        headers: {
+          Authorization: `Bearer ${idToken}`,
+          "Content-Type": "application/json"
+        },
+        timeout: 3500
+      }
+    );
+    return true;
+  } catch {
+    return false;
+  }
+}
+

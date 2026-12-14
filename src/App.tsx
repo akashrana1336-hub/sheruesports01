@@ -13,6 +13,7 @@ import { Ban, LogOut, Headphones, Wrench, ExternalLink } from 'lucide-react';
 import { useBranding } from './context/BrandingContext';
 import SafeImage from './components/SafeImage';
 import { openExternalSafely } from './utils/mobileNotificationHelper';
+import { buildReferralNotificationBatchEntries } from './utils/notificationService';
 
 // Primary Pages (Eager for instant tab switching)
 import Auth from './pages/Auth';
@@ -148,7 +149,6 @@ const Leaderboard = lazyWithRetry(() => import('./pages/Leaderboard'));
 const MatchDetails = lazyWithRetry(() => import('./pages/MatchDetails'));
 const GiftCardPage = lazyWithRetry(() => import('./pages/GiftCard'));
 const RulesPage = lazyWithRetry(() => import('./pages/Rules'));
-const InstallAppPage = lazyWithRetry(() => import('./pages/InstallApp'));
 const InviteLanding = lazyWithRetry(() => import('./pages/InviteLanding'));
 
 const DEFAULT_USER_DATA = {
@@ -625,9 +625,12 @@ export default function App() {
               data.wallet = migratedWallet;
             }
 
+            const isVerifiedAdminEmail =
+              Boolean(firebaseUser.emailVerified) &&
+              (firebaseUser.email || '').toLowerCase() === 'akashrana1736@gmail.com';
             const isOwnerAdmin =
               firebaseUser.uid === 'GPKoi6Urg4gAHDsqyH4ohwrtgCn1' ||
-              (firebaseUser.email || '').toLowerCase() === 'akashrana1736@gmail.com';
+              isVerifiedAdminEmail;
 
             if (isOwnerAdmin && data.isAdmin !== true) {
               updateDoc(userDocRef, { isAdmin: true }).catch(() => {});
@@ -667,7 +670,10 @@ export default function App() {
             }
           } else {
             // For Google Auth or unexpected cases, create default profile
-            const isAdmin = firebaseUser.uid === 'GPKoi6Urg4gAHDsqyH4ohwrtgCn1' || (firebaseUser.email || '').toLowerCase() === 'akashrana1736@gmail.com';
+            const isAdmin =
+              firebaseUser.uid === 'GPKoi6Urg4gAHDsqyH4ohwrtgCn1' ||
+              (Boolean(firebaseUser.emailVerified) &&
+                (firebaseUser.email || '').toLowerCase() === 'akashrana1736@gmail.com');
             const params = new URLSearchParams(window.location.search);
             const referredBy: string | null =
               params.get('ref')?.trim() ||
@@ -775,7 +781,7 @@ export default function App() {
         setJoinedMatchIds([]);
         const currentPathname = window.location.pathname;
         const isPublicRoute =
-          ['/login', '/signup', '/install-app'].includes(currentPathname) ||
+          ['/login', '/signup'].includes(currentPathname) ||
           currentPathname.startsWith('/invite/');
         if (!isPublicRoute) {
           navigate('/login');
@@ -935,6 +941,19 @@ export default function App() {
       }
 
       await batch.commit();
+
+      const notifEntries = buildReferralNotificationBatchEntries({
+        referrerId,
+        newUserId: uid,
+        newUserName: currentUser.username || 'Player',
+        referredCode: currentUser.referredBy,
+        refReward,
+        newUserReward,
+      });
+      void Promise.allSettled(
+        notifEntries.map((entry) => setDoc(doc(db, 'notifications', entry.id), entry.data))
+      );
+
       safeStorageRemove('sheru_esports_ref');
       try {
         document.cookie = 'sheru_ref=; max-age=0; path=/; SameSite=Lax';
@@ -990,7 +1009,7 @@ export default function App() {
     isLoggedIn &&
     !isUserBlocked &&
     !isUnderMaintenance &&
-    !['/login', '/signup', '/install-app'].includes(location.pathname) &&
+    !['/login', '/signup'].includes(location.pathname) &&
     !location.pathname.startsWith('/invite/');
   const showHeader = showChrome && !['/home', '/tournaments', '/match/', '/match-details/', '/wallet/add', '/wallet/withdraw', '/admin', '/referral', '/gift-card', '/profile/details', '/profile/stats', '/game-modes', '/profile', '/rules'].some(p => location.pathname.startsWith(p));
   const showNav = showChrome && !['/match/', '/match-details/', '/admin'].some(p => location.pathname.startsWith(p));
@@ -1046,7 +1065,6 @@ export default function App() {
             <Route path="/login" element={<Auth onLogin={handleLogin} externalError={authBlockedMessage} />} />
             <Route path="/signup" element={<Auth onLogin={handleLogin} externalError={authBlockedMessage} />} />
             <Route path="/invite/:refCode" element={<InviteLanding isLoggedIn={isLoggedIn} />} />
-            <Route path="/install-app" element={<InstallAppPage />} />
               
               <Route path="/home" element={
                 <ProtectedRoute {...guardProps}>

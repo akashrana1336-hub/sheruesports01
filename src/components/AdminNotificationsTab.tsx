@@ -9,12 +9,20 @@ import {
   Page, Tournament, User, AppNotification, NotificationType, NotificationAudience 
 } from '../types';
 import { db } from '../lib/firebase';
-import { 
-  collection, addDoc, deleteDoc, doc, onSnapshot, 
-  query, orderBy, serverTimestamp, limit 
+import {
+  collection,
+  deleteDoc,
+  doc,
+  onSnapshot,
+  query,
+  orderBy,
+  serverTimestamp,
+  setDoc,
+  limit,
 } from 'firebase/firestore';
 import SafeImage from './SafeImage';
 import { uploadOriginalImage, compressDataUrlIfHuge } from '../utils/imageCompressor';
+import { buildChronoNotifId } from '../utils/notificationService';
 
 interface AdminNotificationsTabProps {
   matches: Tournament[];
@@ -35,6 +43,7 @@ export default function AdminNotificationsTab({ matches, users, onPageChange }: 
 
   const [isSending, setIsSending] = useState(false);
   const [successToast, setSuccessToast] = useState<string | null>(null);
+  const [errorToast, setErrorToast] = useState<string | null>(null);
   const [historyNotifications, setHistoryNotifications] = useState<AppNotification[]>([]);
   const [showHistory, setShowHistory] = useState(false);
 
@@ -61,23 +70,24 @@ export default function AdminNotificationsTab({ matches, users, onPageChange }: 
 
   const handleSendNotification = async (e?: React.FormEvent) => {
     if (e) e.preventDefault();
+    setErrorToast(null);
     
     if (!title.trim()) {
-      alert('Please enter a notification title.');
+      setErrorToast('Please enter a notification title.');
       return;
     }
     if (!body.trim()) {
-      alert('Please enter a notification message.');
+      setErrorToast('Please enter a notification message.');
       return;
     }
 
     if (selectedAudience === 'tournament' && !selectedMatchId) {
-      alert('Please select a tournament / match.');
+      setErrorToast('Please select a tournament / match.');
       return;
     }
 
     if (selectedAudience === 'custom' && !selectedUserId) {
-      alert('Please select a custom user.');
+      setErrorToast('Please select a custom user.');
       return;
     }
 
@@ -97,13 +107,14 @@ export default function AdminNotificationsTab({ matches, users, onPageChange }: 
         cleanImageUrl = await compressDataUrlIfHuge(cleanImageUrl, 220000, 960);
       }
 
+      const nowMs = Date.now();
       const notifData: any = {
         title: title.trim(),
         message: body.trim(),
         type: notifType,
         audience: selectedAudience === 'tournament' ? 'match' : selectedAudience === 'custom' ? 'user' : 'all',
         createdAt: serverTimestamp(),
-        createdAtMs: Date.now(),
+        createdAtMs: nowMs,
         readBy: []
       };
 
@@ -123,7 +134,8 @@ export default function AdminNotificationsTab({ matches, users, onPageChange }: 
         notifData.targetUsername = selectedUser?.username || selectedUser?.ign || 'Player';
       }
 
-      await addDoc(collection(db, 'notifications'), notifData);
+      const notifId = buildChronoNotifId('adm', nowMs);
+      await setDoc(doc(db, 'notifications', notifId), notifData);
 
       setTitle('');
       setBody('');
@@ -132,7 +144,7 @@ export default function AdminNotificationsTab({ matches, users, onPageChange }: 
       setTimeout(() => setSuccessToast(null), 3500);
     } catch (err: any) {
       console.error('Error sending notification:', err);
-      alert('Failed to send notification: ' + (err?.message || 'Unknown error'));
+      setErrorToast('Failed to send notification: ' + (err?.message || 'Unknown error'));
     } finally {
       setIsSending(false);
     }
@@ -142,6 +154,7 @@ export default function AdminNotificationsTab({ matches, users, onPageChange }: 
     const file = e.target.files?.[0];
     if (!file) return;
     setIsUploadingImage(true);
+    setErrorToast(null);
     try {
       const uploaded = await uploadOriginalImage(file);
       const safeUrl = uploaded.startsWith('data:image')
@@ -150,7 +163,7 @@ export default function AdminNotificationsTab({ matches, users, onPageChange }: 
       setImageUrl(safeUrl);
     } catch (err: any) {
       console.error('Notification image upload error:', err);
-      alert(err?.message || 'Failed to upload image. Try another image or paste a URL.');
+      setErrorToast(err?.message || 'Failed to upload image. Try another image or paste a URL.');
     } finally {
       setIsUploadingImage(false);
       if (imageInputRef.current) imageInputRef.current.value = '';
@@ -167,7 +180,7 @@ export default function AdminNotificationsTab({ matches, users, onPageChange }: 
   };
 
   const totalUsersCount = users.length || 0;
-  const activeCount = Math.max(1, Math.round(totalUsersCount * 0.75));
+  const activeCount = users.filter((u) => Boolean(u.fcmEnabled || u.notificationsEnabled)).length;
 
   const filteredUsers = users.filter(u => 
     !searchUserQuery ||
@@ -193,6 +206,17 @@ export default function AdminNotificationsTab({ matches, users, onPageChange }: 
               <span>{successToast}</span>
             </div>
             <button onClick={() => setSuccessToast(null)} className="text-white/80 hover:text-white font-bold">&times;</button>
+          </motion.div>
+        )}
+        {errorToast && (
+          <motion.div
+            initial={{ opacity: 0, y: -8, scale: 0.98 }}
+            animate={{ opacity: 1, y: 0, scale: 1 }}
+            exit={{ opacity: 0, y: -8, scale: 0.98 }}
+            className="p-3.5 bg-red-600/90 text-white rounded-2xl text-xs font-bold flex items-center justify-between shadow-lg backdrop-blur-sm"
+          >
+            <span>{errorToast}</span>
+            <button onClick={() => setErrorToast(null)} className="text-white/80 hover:text-white font-bold">&times;</button>
           </motion.div>
         )}
       </AnimatePresence>

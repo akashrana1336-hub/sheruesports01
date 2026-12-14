@@ -34,7 +34,7 @@ interface ReferralPageProps {
 }
 
 export default function ReferralPage({ user, onPageChange }: ReferralPageProps) {
-  const { appName, apkRelease } = useBranding();
+  const { appName } = useBranding();
   const [copiedType, setCopiedType] = useState<'code' | 'link' | null>(null);
   const [appSettings, setAppSettings] = useState<any>(null);
   const [referredUsers, setReferredUsers] = useState<ReferredUserEntry[]>([]);
@@ -117,10 +117,9 @@ export default function ReferralPage({ user, onPageChange }: ReferralPageProps) 
   const refReward = Number(appSettings?.referral?.perReferralReward || 0);
   const rewardType = appSettings?.referral?.rewardType || 'bonus';
   const newUserReward = Number(appSettings?.referral?.newUserReward || 0);
-  const hasPublishedApk = Boolean(apkRelease?.hostedApkUrl);
 
   const handleShare = async () => {
-    const shareText = `Download ${appName}${hasPublishedApk && apkRelease.versionName ? ` v${apkRelease.versionName} APK` : ''} & join with my invite code ${referralCode}${
+    const shareText = `Join ${appName} with my invite code ${referralCode}${
       newUserReward > 0 ? ` to get ${formatBalanceNumber(newUserReward)} instant bonus` : ''
     }!`;
     if (navigator.share) {
@@ -264,17 +263,8 @@ export default function ReferralPage({ user, onPageChange }: ReferralPageProps) 
           className="w-full h-12 bg-gradient-to-r from-amber-400 to-orange-500 hover:brightness-105 text-black rounded-2xl text-xs font-black uppercase tracking-widest flex items-center justify-center gap-2 shadow-lg shadow-amber-500/20 active:scale-[0.98] transition-all"
         >
           <Share2 size={17} />
-          <span>{hasPublishedApk ? 'Share App APK & Invite Link' : 'Share Unique Invite Link'}</span>
+          <span>Share Unique Invite Link</span>
         </button>
-
-        {hasPublishedApk && (
-          <div className="px-3.5 py-2.5 rounded-xl bg-emerald-500/10 border border-emerald-500/25 flex items-center justify-between gap-2 text-[11px] text-emerald-300">
-            <span className="font-semibold">
-              Official APK ({apkRelease.versionName ? `v${apkRelease.versionName}` : 'Latest'}) auto-downloads when friends tap your link!
-            </span>
-            <CheckCircle2 size={15} className="shrink-0 text-emerald-400" />
-          </div>
-        )}
 
         {/* Compact 3-Step Guide */}
         <section className="grid grid-cols-3 gap-2">
@@ -282,9 +272,9 @@ export default function ReferralPage({ user, onPageChange }: ReferralPageProps) 
             <div className="w-8 h-8 rounded-lg bg-purple-500/15 text-purple-400 flex items-center justify-center mx-auto mb-1.5">
               <Share2 size={15} />
             </div>
-            <p className="text-[10px] font-black uppercase text-white">1. Share App</p>
+            <p className="text-[10px] font-black uppercase text-white">1. Share Link</p>
             <p className="text-[9px] text-zinc-400 mt-0.5 leading-tight">
-              {hasPublishedApk ? 'Auto-downloads APK' : 'Send unique link'}
+              Send unique invite link
             </p>
           </div>
 

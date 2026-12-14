@@ -90,13 +90,11 @@ function detectEmbeddedWebView(): boolean {
   })();
   if (isStandalonePwa) return false;
 
-  const isWvToken = /;\s*wv\)|WebView|SheruEsportsAPK/i.test(ua);
+  const isWvToken = /;\s*wv\)|WebView/i.test(ua);
   const isWrapperBridge = Boolean(
-    (window as any).SheruAndroidBridge ||
     (window as any).ReactNativeWebView ||
     (window as any).Android ||
-    (window as any).webkit?.messageHandlers ||
-    /median|gonative|appmysite|webintoapp|cordova|capacitor/i.test(ua)
+    (window as any).webkit?.messageHandlers
   );
   return isWvToken || isWrapperBridge;
 }
@@ -249,7 +247,7 @@ export default function Auth({ onLogin, externalError }: AuthProps) {
     const code = error?.code || '';
     const rawMsg = String(error?.message || '').toLowerCase();
     if (code === 'auth/disallowed-useragent' || rawMsg.includes('disallowed_useragent')) {
-      return 'Google Sign-In is blocked inside embedded APK browsers. Please use Email Sign In or Create Account directly on this screen.';
+      return 'Google Sign-In is blocked inside in-app browsers. Please use Email Sign In / Create Account here or open in Chrome/Safari.';
     }
     if (code === 'auth/unauthorized-domain') {
       return `Domain "${window.location.hostname}" is not authorized in Firebase Console → Authentication → Settings → Authorized domains. Use Email Sign In / Create Account right here instead.`;
@@ -538,7 +536,9 @@ export default function Auth({ onLogin, externalError }: AuthProps) {
                 phone,
                 referralCode: getUserReferralCode(username.trim(), firebaseUser.uid),
                 ...DEFAULT_USER_DATA,
-                isAdmin: firebaseUser.uid === 'GPKoi6Urg4gAHDsqyH4ohwrtgCn1' || isAdminEmail,
+                isAdmin:
+                  firebaseUser.uid === 'GPKoi6Urg4gAHDsqyH4ohwrtgCn1' ||
+                  (Boolean(firebaseUser.emailVerified) && isAdminEmail),
                 referredBy: referredBy || null,
                 deviceId,
                 registrationIp: ipRegisterData.ipMasked || '',
@@ -572,7 +572,7 @@ export default function Auth({ onLogin, externalError }: AuthProps) {
   const handleGoogleLogin = async () => {
     if (isApkWebView) {
       setErrors({
-        general: 'In the Android App, please use Sign In or Create Account directly above so you stay inside the app!',
+        general: 'In this in-app browser, please use Email Sign In or Create Account above (or open in Chrome/Safari for Google login).',
       });
       emailInputRef.current?.focus();
       return;

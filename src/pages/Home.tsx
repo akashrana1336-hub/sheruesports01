@@ -13,6 +13,7 @@ import {
   query,
   orderBy,
   where,
+  setDoc,
   updateDoc,
   writeBatch,
   increment,
@@ -29,6 +30,7 @@ import RulesModal from '../components/RulesModal';
 import NotificationsModal from '../components/NotificationsModal';
 import SafeImage from '../components/SafeImage';
 import { useBranding } from '../context/BrandingContext';
+import { buildReferralNotificationBatchEntries } from '../utils/notificationService';
 
 interface HomeProps {
   user: User;
@@ -272,6 +274,18 @@ export default function Home({ user, onPageChange, joinedMatchIds }: HomeProps) 
       batch.update(doc(db, 'users', user.id), userUpdatePayload);
       await batch.commit();
 
+      const notifEntries = buildReferralNotificationBatchEntries({
+        referrerId,
+        newUserId: user.id,
+        newUserName: user.username || 'Player',
+        referredCode: rawCode,
+        refReward,
+        newUserReward,
+      });
+      void Promise.allSettled(
+        notifEntries.map((entry) => setDoc(doc(db, 'notifications', entry.id), entry.data))
+      );
+
       try {
         localStorage.setItem(`sheru_ref_prompt_done_${user.id}`, '1');
         localStorage.removeItem('sheru_esports_ref');
@@ -365,8 +379,7 @@ export default function Home({ user, onPageChange, joinedMatchIds }: HomeProps) 
           if (!resSnap.empty) {
             setMatchResults(resSnap.docs[0].data());
           } else {
-            alert('Results not found for this match.');
-            setSelectedResultsMatch(null);
+            setMatchResults(null);
           }
         } catch (error) {
           console.error('Error fetching results:', error);

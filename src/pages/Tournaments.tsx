@@ -251,8 +251,7 @@ export default function Tournaments({ onPageChange, joinedMatchIds }: Tournament
           if (!resSnap.empty) {
             setMatchResults(resSnap.docs[0].data());
           } else {
-            alert('Results not found for this match.');
-            setSelectedResultsMatch(null);
+            setMatchResults(null);
           }
         } catch (error) {
           console.error("Error fetching results:", error);

@@ -41,6 +41,7 @@ import {
   CheckCircle2,
   XCircle,
 } from 'lucide-react';
+import { notifyWithdrawalOutcome, notifyAdminWalletUpdate } from '../utils/notificationService';
 
 interface AdminUserDetailProps {
   onPageChange: (page: Page, id?: string) => void;
@@ -61,6 +62,14 @@ export default function AdminUserDetail({ onPageChange }: AdminUserDetailProps) 
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const [actionBusy, setActionBusy] = useState(false);
   const [ipSlotNote, setIpSlotNote] = useState('');
+  const [actionFeedback, setActionFeedback] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
+  const [confirmAction, setConfirmAction] = useState<{
+    title: string;
+    message: string;
+    confirmLabel: string;
+    danger?: boolean;
+    onConfirm: () => Promise<void>;
+  } | null>(null);
 
   useEffect(() => {
     if (!userId) return;
@@ -135,18 +144,29 @@ export default function AdminUserDetail({ onPageChange }: AdminUserDetailProps) 
     }
   };
 
-  const handleToggleBan = async () => {
+  const handleToggleBan = () => {
     if (!userData || !userId) return;
     const newBanStatus = !userData.isBanned;
-    if (confirm(`Are you sure you want to ${newBanStatus ? 'BLOCK' : 'UNLOCK'} this user?`)) {
-      try {
-        await updateDoc(doc(db, 'users', userId), {
-          isBanned: newBanStatus,
-        });
-      } catch (error) {
-        handleFirestoreError(error, OperationType.UPDATE, `users/${userId}`);
-      }
-    }
+    setConfirmAction({
+      title: newBanStatus ? 'Block User?' : 'Unlock User?',
+      message: `Are you sure you want to ${newBanStatus ? 'BLOCK' : 'UNLOCK'} this user?`,
+      confirmLabel: newBanStatus ? 'Block User' : 'Unlock User',
+      danger: newBanStatus,
+      onConfirm: async () => {
+        try {
+          await updateDoc(doc(db, 'users', userId), {
+            isBanned: newBanStatus,
+          });
+          setActionFeedback({
+            type: 'success',
+            text: `User account ${newBanStatus ? 'blocked' : 'unlocked'}.`,
+          });
+        } catch (error: any) {
+          setActionFeedback({ type: 'error', text: error?.message || 'Failed to update status.' });
+          handleFirestoreError(error, OperationType.UPDATE, `users/${userId}`);
+        }
+      },
+    });
   };
 
   const handleToggleLeaderboardVisibility = async () => {
@@ -161,79 +181,120 @@ export default function AdminUserDetail({ onPageChange }: AdminUserDetailProps) 
     }
   };
 
-  const handleDeleteUser = async () => {
+  const handleDeleteUser = () => {
     if (!userData || !userId) return;
     if (userId === auth.currentUser?.uid || userData.isAdmin) {
-      alert('Admin accounts cannot be deleted.');
+      setActionFeedback({ type: 'error', text: 'Admin accounts cannot be deleted.' });
       return;
     }
-    if (!confirm(`Delete user "${userData.username}" (${userData.email}) permanently?`)) return;
-    setActionBusy(true);
-    try {
-      await deleteDoc(doc(db, 'users', userId));
-      onPageChange(Page.ADMIN);
-    } catch (error: any) {
-      alert(error?.message || 'Failed to delete user.');
-      handleFirestoreError(error, OperationType.DELETE, `users/${userId}`);
-    } finally {
-      setActionBusy(false);
-    }
+    setConfirmAction({
+      title: 'Delete User Permanently?',
+      message: `Delete user "${userData.username}" (${userData.email}) permanently?`,
+      confirmLabel: 'Delete User',
+      danger: true,
+      onConfirm: async () => {
+        setActionBusy(true);
+        try {
+          await deleteDoc(doc(db, 'users', userId));
+          onPageChange(Page.ADMIN);
+        } catch (error: any) {
+          setActionFeedback({ type: 'error', text: error?.message || 'Failed to delete user.' });
+          handleFirestoreError(error, OperationType.DELETE, `users/${userId}`);
+        } finally {
+          setActionBusy(false);
+        }
+      },
+    });
   };
 
-  const handleConfirmWithdrawal = async (txItem: Transaction) => {
+  const handleConfirmWithdrawal = (txItem: Transaction) => {
     if (!txItem.id || actionBusy) return;
-    if (!confirm(`Confirm payout of ₹${txItem.amount} has been sent to ${userData?.username}?`)) return;
-    setActionBusy(true);
-    try {
-      await updateDoc(doc(db, 'transactions', txItem.id), {
-        status: 'completed',
-        adminNote: 'Confirmed by Admin',
-      });
-    } catch (err: any) {
-      alert(err?.message || 'Failed to confirm withdrawal.');
-      handleFirestoreError(err, OperationType.UPDATE, `transactions/${txItem.id}`);
-    } finally {
-      setActionBusy(false);
-    }
+    setConfirmAction({
+      title: 'Confirm Payout?',
+      message: `Confirm payout of ₹${txItem.amount} has been sent to ${userData?.username}?`,
+      confirmLabel: 'Confirm Payout',
+      onConfirm: async () => {
+        setActionBusy(true);
+        try {
+          await updateDoc(doc(db, 'transactions', txItem.id!), {
+            status: 'completed',
+            adminNote: 'Confirmed by Admin',
+          });
+          if (userId || txItem.userId) {
+            void notifyWithdrawalOutcome({
+              userId: userId || txItem.userId,
+              amount: Number(txItem.amount || 0),
+              status: 'completed',
+              destination: txItem.payoutDetails?.upiId || txItem.payoutDetails?.bankName,
+            });
+          }
+          setActionFeedback({
+            type: 'success',
+            text: `Payout of ₹${txItem.amount} confirmed.`,
+          });
+        } catch (err: any) {
+          setActionFeedback({ type: 'error', text: err?.message || 'Failed to confirm withdrawal.' });
+          handleFirestoreError(err, OperationType.UPDATE, `transactions/${txItem.id}`);
+        } finally {
+          setActionBusy(false);
+        }
+      },
+    });
   };
 
-  const handleRejectWithdrawal = async (txItem: Transaction) => {
+  const handleRejectWithdrawal = (txItem: Transaction) => {
     if (!txItem.id || !userId || actionBusy) return;
-    if (!confirm(`Reject withdrawal of ₹${txItem.amount} and refund back to ${userData?.username}'s winnings?`)) return;
-    setActionBusy(true);
-    try {
-      await runTransaction(db, async (tx) => {
-        const txRef = doc(db, 'transactions', txItem.id!);
-        const uRef = doc(db, 'users', userId);
-        const txSnap = await tx.get(txRef);
-        if (!txSnap.exists()) throw new Error('Transaction not found');
-        if (txSnap.data().status !== 'pending') throw new Error('Withdrawal is no longer pending');
+    setConfirmAction({
+      title: 'Reject & Refund Withdrawal?',
+      message: `Reject withdrawal of ₹${txItem.amount} and refund back to ${userData?.username}'s winnings?`,
+      confirmLabel: 'Reject & Refund',
+      danger: true,
+      onConfirm: async () => {
+        setActionBusy(true);
+        try {
+          await runTransaction(db, async (tx) => {
+            const txRef = doc(db, 'transactions', txItem.id!);
+            const uRef = doc(db, 'users', userId);
+            const txSnap = await tx.get(txRef);
+            if (!txSnap.exists()) throw new Error('Transaction not found');
+            if (txSnap.data().status !== 'pending') throw new Error('Withdrawal is no longer pending');
 
-        tx.update(txRef, {
-          status: 'failed',
-          adminNote: 'Rejected & Refunded by Admin',
-        });
-        tx.update(uRef, {
-          'wallet.winnings': increment(Number(txItem.amount || 0)),
-        });
+            tx.update(txRef, {
+              status: 'failed',
+              adminNote: 'Rejected & Refunded by Admin',
+            });
+            tx.update(uRef, {
+              'wallet.winnings': increment(Number(txItem.amount || 0)),
+            });
 
-        const refundRef = doc(collection(db, 'transactions'));
-        tx.set(refundRef, {
-          userId,
-          userName: userData?.username || 'Player',
-          type: 'refund',
-          amount: Number(txItem.amount || 0),
-          status: 'completed',
-          title: 'Withdrawal Rejected Refund',
-          createdAt: serverTimestamp(),
-        });
-      });
-    } catch (err: any) {
-      alert(err?.message || 'Failed to reject withdrawal.');
-      handleFirestoreError(err, OperationType.UPDATE, `transactions/${txItem.id}`);
-    } finally {
-      setActionBusy(false);
-    }
+            const refundRef = doc(collection(db, 'transactions'));
+            tx.set(refundRef, {
+              userId,
+              userName: userData?.username || 'Player',
+              type: 'refund',
+              amount: Number(txItem.amount || 0),
+              status: 'completed',
+              title: 'Withdrawal Rejected Refund',
+              createdAt: serverTimestamp(),
+            });
+          });
+          void notifyWithdrawalOutcome({
+            userId,
+            amount: Number(txItem.amount || 0),
+            status: 'rejected',
+          });
+          setActionFeedback({
+            type: 'success',
+            text: `Withdrawal rejected and ₹${txItem.amount} refunded.`,
+          });
+        } catch (err: any) {
+          setActionFeedback({ type: 'error', text: err?.message || 'Failed to reject withdrawal.' });
+          handleFirestoreError(err, OperationType.UPDATE, `transactions/${txItem.id}`);
+        } finally {
+          setActionBusy(false);
+        }
+      },
+    });
   };
 
   const handleUpdateBalance = async () => {
@@ -280,6 +341,13 @@ export default function AdminUserDetail({ onPageChange }: AdminUserDetailProps) 
       });
 
       await batch.commit();
+      void notifyAdminWalletUpdate({
+        userId,
+        amount: numAmount,
+        action: balanceModal.type === 'add' ? 'deposit' : 'withdrawal',
+        walletType: balanceModal.walletType,
+        reason: reason.trim() || undefined,
+      });
       setBalanceModal(null);
       setAmount('');
       setReason('');
@@ -763,6 +831,58 @@ export default function AdminUserDetail({ onPageChange }: AdminUserDetailProps) 
                 }`}
               >
                 {updatingBalance ? 'Saving...' : 'Confirm'}
+              </button>
+            </div>
+          </motion.div>
+        </div>
+      )}
+
+      {actionFeedback && (
+        <div className="fixed top-4 left-4 right-4 z-[90] max-w-md mx-auto">
+          <div
+            className={`p-3.5 rounded-2xl border shadow-2xl text-xs font-bold flex items-center justify-between gap-2 ${
+              actionFeedback.type === 'success'
+                ? 'bg-emerald-950/95 border-emerald-500/40 text-emerald-200'
+                : 'bg-red-950/95 border-red-500/40 text-red-200'
+            }`}
+          >
+            <span>{actionFeedback.text}</span>
+            <button type="button" onClick={() => setActionFeedback(null)} className="px-1.5 font-bold">&times;</button>
+          </div>
+        </div>
+      )}
+
+      {confirmAction && (
+        <div className="fixed inset-0 bg-black/80 backdrop-blur-sm z-[85] flex items-center justify-center p-5">
+          <motion.div
+            initial={{ scale: 0.94, opacity: 0 }}
+            animate={{ scale: 1, opacity: 1 }}
+            className="w-full max-w-xs bg-neutral-900 border border-neutral-800 rounded-3xl p-6 shadow-2xl text-center space-y-4"
+          >
+            <h3 className="text-base font-black uppercase text-white">{confirmAction.title}</h3>
+            <p className="text-xs text-neutral-300 leading-relaxed">{confirmAction.message}</p>
+            <div className="grid grid-cols-2 gap-2.5">
+              <button
+                type="button"
+                onClick={() => setConfirmAction(null)}
+                disabled={actionBusy}
+                className="py-3 bg-neutral-800 text-neutral-300 rounded-xl text-xs font-bold"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={async () => {
+                  const cb = confirmAction.onConfirm;
+                  setConfirmAction(null);
+                  await cb();
+                }}
+                disabled={actionBusy}
+                className={`py-3 rounded-xl text-xs font-black uppercase text-white ${
+                  confirmAction.danger ? 'bg-red-600 hover:bg-red-500' : 'bg-emerald-600 hover:bg-emerald-500'
+                }`}
+              >
+                {confirmAction.confirmLabel}
               </button>
             </div>
           </motion.div>

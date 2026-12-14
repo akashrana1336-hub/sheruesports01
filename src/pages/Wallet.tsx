@@ -1,4 +1,4 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useRef } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
 import { 
   Wallet as WalletIcon, 
@@ -24,6 +24,7 @@ import AppCurrencyBadge from '../components/AppCurrencyBadge';
 import { formatBalanceNumber } from '../utils/formatBalance';
 import { useBranding } from '../context/BrandingContext';
 import { paymentService } from '../services/paymentService';
+import { notifyDepositOutcome } from '../utils/notificationService';
 
 interface WalletPageProps {
   user: User;
@@ -38,6 +39,12 @@ export default function WalletPage({ user, onPageChange }: WalletPageProps) {
   const [paymentStatus, setPaymentStatus] = useState<'success' | 'failed' | 'cancelled' | 'timeout' | 'pending_credit' | null>(null);
   const [showStatementModal, setShowStatementModal] = useState(false);
   const [statementFilter, setStatementFilter] = useState<'all' | 'deposit' | 'withdraw' | 'match'>('all');
+
+  const verifyingOrderRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    verifyingOrderRef.current = verifyingOrder;
+  }, [verifyingOrder]);
 
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
@@ -57,9 +64,27 @@ export default function WalletPage({ user, onPageChange }: WalletPageProps) {
         paymentService
           .cancelZapUpiOrder(orderId)
           .then((res: any) => {
+            const targetUid = auth.currentUser?.uid || user.id;
             if (res?.status === 'success') {
+              if (targetUid) {
+                void notifyDepositOutcome({
+                  userId: targetUid,
+                  orderId,
+                  amount: Number(res?.amount || 0),
+                  status: 'completed',
+                  utr: res?.utr,
+                });
+              }
               setPaymentStatus(res?.walletCredited === false ? 'pending_credit' : 'success');
             } else {
+              if (targetUid) {
+                void notifyDepositOutcome({
+                  userId: targetUid,
+                  orderId,
+                  amount: Number(res?.amount || 0),
+                  status: 'failed',
+                });
+              }
               setPaymentStatus(status === 'timeout' ? 'timeout' : 'cancelled');
             }
             setVerifyingOrder(null);
@@ -75,10 +100,28 @@ export default function WalletPage({ user, onPageChange }: WalletPageProps) {
           paymentService
             .checkZapUpiStatus(orderId, 'check')
             .then((res: any) => {
+              const targetUid = auth.currentUser?.uid || user.id;
               if (res?.status === 'success') {
+                if (targetUid) {
+                  void notifyDepositOutcome({
+                    userId: targetUid,
+                    orderId,
+                    amount: Number(res?.amount || 0),
+                    status: 'completed',
+                    utr: res?.utr,
+                  });
+                }
                 setPaymentStatus(res?.walletCredited === false ? 'pending_credit' : 'success');
                 setVerifyingOrder(null);
               } else if (res?.status === 'failed' || res?.status === 'cancelled') {
+                if (targetUid) {
+                  void notifyDepositOutcome({
+                    userId: targetUid,
+                    orderId,
+                    amount: Number(res?.amount || 0),
+                    status: 'failed',
+                  });
+                }
                 setPaymentStatus('cancelled');
                 setVerifyingOrder(null);
               } else if (attempts < 4) {
@@ -102,12 +145,18 @@ export default function WalletPage({ user, onPageChange }: WalletPageProps) {
     if (status || orderId) {
       window.history.replaceState({}, document.title, window.location.pathname);
     }
+  }, [user.id]);
 
-    if (!auth.currentUser) return;
+  useEffect(() => {
+    const uid = auth.currentUser?.uid || user.id;
+    if (!uid) {
+      setLoading(false);
+      return;
+    }
 
     const q = query(
       collection(db, 'transactions'),
-      where('userId', '==', auth.currentUser.uid),
+      where('userId', '==', uid),
       limit(50)
     );
 
@@ -119,9 +168,10 @@ export default function WalletPage({ user, onPageChange }: WalletPageProps) {
         .slice(0, 30);
       setTransactions(txs);
       setLoading(false);
-      
-      if (verifyingOrder) {
-        const found = txs.find(t => t.id === verifyingOrder && t.status === 'completed');
+
+      const activeOrderId = verifyingOrderRef.current;
+      if (activeOrderId) {
+        const found = txs.find(t => t.id === activeOrderId && t.status === 'completed');
         if (found) {
           setVerifyingOrder(null);
         }
@@ -132,7 +182,7 @@ export default function WalletPage({ user, onPageChange }: WalletPageProps) {
     });
 
     return () => unsubscribe();
-  }, [verifyingOrder]);
+  }, [user.id]);
 
   const totalBalance = (user.wallet?.deposit || 0) + (user.wallet?.winnings || 0) + (user.wallet?.bonus || 0);
 

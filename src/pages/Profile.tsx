@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useState, useEffect } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
 import {
   Bell,
@@ -24,9 +24,7 @@ import {
   Facebook,
   Smartphone,
   Download,
-  CheckCircle2,
   X,
-  Copy,
 } from 'lucide-react';
 import { Page, User } from '../types';
 import SupportModal from '../components/SupportModal';
@@ -36,12 +34,8 @@ import AppCurrencyBadge from '../components/AppCurrencyBadge';
 import { formatBalanceNumber } from '../utils/formatBalance';
 import { useBranding } from '../context/BrandingContext';
 import {
-  getInstalledApkVersionCode,
-  isRunningInsideApk,
   openExternalSafely,
   requestMobileNotificationPermission,
-  resolvePublicApkUrl,
-  triggerApkInstall,
 } from '../utils/mobileNotificationHelper';
 import { usePWAInstall } from '../hooks/usePWAInstall';
 import { PWAInstallButton } from '../components/PWAInstallButton';
@@ -53,13 +47,18 @@ interface ProfilePageProps {
 }
 
 export default function ProfilePage({ user, onPageChange, onLogout }: ProfilePageProps) {
-  const { appName, logoUrl, socialMedia, apkRelease } = useBranding();
+  const { appName, logoUrl, socialMedia } = useBranding();
   const [isSupportOpen, setIsSupportOpen] = useState(false);
   const [isOrdersOpen, setIsOrdersOpen] = useState(false);
   const [isGetAppOpen, setIsGetAppOpen] = useState(false);
-  const [apkInstallStarted, setApkInstallStarted] = useState(false);
-  const [copiedApkLink, setCopiedApkLink] = useState(false);
   const [isLogoutDialogOpen, setIsLogoutDialogOpen] = useState(false);
+  const [latestApk, setLatestApk] = useState<{
+    hasApk: boolean;
+    apkDownloadUrl?: string;
+    apkFileName?: string;
+    versionName?: string;
+    apkSizeBytes?: number;
+  }>({ hasApk: false });
   const [pushEnabled, setPushEnabled] = useState(() => {
     try {
       return localStorage.getItem('sheru_esports_push_notifications') !== 'false';
@@ -69,39 +68,32 @@ export default function ProfilePage({ user, onPageChange, onLogout }: ProfilePag
   });
 
   const { isInstallable, isInstalled: isPwaInstalled, install: installPwa } = usePWAInstall();
-  const installedApkCode = getInstalledApkVersionCode();
-  const hasLiveApk = Boolean(apkRelease?.hostedApkUrl?.trim());
-  const hasNewUpdate = Boolean(
-    hasLiveApk &&
-      apkRelease?.pushUpdateEnabled &&
-      (installedApkCode === 0 || installedApkCode < (apkRelease?.versionCode || 1))
-  );
-  const isUpToDateApk = Boolean(
-    hasLiveApk &&
-      isRunningInsideApk() &&
-      installedApkCode > 0 &&
-      installedApkCode >= (apkRelease?.versionCode || 1)
-  );
-  const apkSizeLabel =
-    apkRelease?.apkSizeBytes > 0
-      ? `${(apkRelease.apkSizeBytes / (1024 * 1024)).toFixed(1)} MB`
-      : 'Android APK';
+
+  useEffect(() => {
+    let active = true;
+    fetch('/api/webapp/latest')
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data) => {
+        if (active && data?.hasApk && data?.apkDownloadUrl) {
+          setLatestApk(data);
+        }
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, []);
 
   const handleGetAppTap = async () => {
-    if (!isRunningInsideApk() && isInstallable) {
+    if (latestApk.hasApk) {
+      setIsGetAppOpen(true);
+      return;
+    }
+    if (isInstallable) {
       const installed = await installPwa();
       if (installed) return;
     }
     setIsGetAppOpen(true);
-    if (hasLiveApk && isRunningInsideApk()) {
-      const triggered = triggerApkInstall(
-        apkRelease.hostedApkUrl.trim(),
-        apkRelease.apkFileName || 'sheru-esports.apk'
-      );
-      setApkInstallStarted(triggered);
-    } else {
-      setApkInstallStarted(false);
-    }
   };
 
   const handleTogglePush = () => {
@@ -379,7 +371,7 @@ export default function ProfilePage({ user, onPageChange, onLogout }: ProfilePag
             <ChevronRight size={18} className="text-slate-500" />
           </button>
 
-          {/* Get App (Instant Web App + Android APK) */}
+          {/* Install Web App */}
           <button
             type="button"
             onClick={handleGetAppTap}
@@ -392,34 +384,20 @@ export default function ProfilePage({ user, onPageChange, onLogout }: ProfilePag
               <div className="min-w-0">
                 <div className="flex items-center gap-2">
                   <span className="text-sm font-extrabold text-white">
-                    {isPwaInstalled ? 'App Installed' : 'Install App'}
+                    {isPwaInstalled ? 'App Installed' : 'Install Web App'}
                   </span>
-                  {hasNewUpdate && (
+                  {isInstallable && (
                     <span className="px-2 py-0.5 rounded-full bg-emerald-500 text-black text-[9px] font-black uppercase tracking-wider">
-                      Update v{apkRelease.versionName}
-                    </span>
-                  )}
-                  {!hasNewUpdate && isInstallable && (
-                    <span className="px-2 py-0.5 rounded-full bg-emerald-500 text-black text-[9px] font-black uppercase tracking-wider">
-                      1-Tap Web App
-                    </span>
-                  )}
-                  {!hasNewUpdate && !isInstallable && hasLiveApk && (
-                    <span className="px-2 py-0.5 rounded-full bg-amber-400/20 text-amber-300 text-[9px] font-black uppercase tracking-wider">
-                      v{apkRelease.versionName}
+                      1-Tap Install
                     </span>
                   )}
                 </div>
                 <p className="text-[11px] text-slate-300 truncate mt-0.5">
                   {isPwaInstalled
-                    ? 'Running as standalone Web App (No errors, Google Login active)'
+                    ? 'Running as standalone Web App with Google Login & alerts'
                     : isInstallable
-                      ? `Convert ${appName} Web App to standalone mobile app`
-                      : hasLiveApk
-                        ? isUpToDateApk
-                          ? `Latest version installed (${apkSizeLabel})`
-                          : `Install Web App or Android APK (${apkSizeLabel})`
-                        : `Add ${appName} to Home Screen as standalone app`}
+                      ? `Install ${appName} to Home Screen for instant full-screen access`
+                      : `Add ${appName} to Home Screen as a fast standalone Web App`}
                 </p>
               </div>
             </div>
@@ -615,7 +593,7 @@ export default function ProfilePage({ user, onPageChange, onLogout }: ProfilePag
         )}
       </AnimatePresence>
 
-      {/* Get App APK Installer Sheet */}
+      {/* Install Web App Sheet */}
       <AnimatePresence>
         {isGetAppOpen && (
           <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
@@ -647,122 +625,63 @@ export default function ProfilePage({ user, onPageChange, onLogout }: ProfilePag
                 </div>
                 <div className="min-w-0">
                   <h3 className="text-base font-black text-white truncate">
-                    {apkRelease?.appName || appName} App
+                    {appName} Web App
                   </h3>
                   <p className="text-xs font-mono text-amber-400 font-bold">
-                    v{apkRelease?.versionName || '1.0.0'} • {apkSizeLabel}
+                    Standalone Mobile App
                   </p>
                 </div>
               </div>
 
-              {!isRunningInsideApk() && (
-                <div className="p-3.5 rounded-2xl bg-amber-500/10 border border-amber-500/30 space-y-2.5">
-                  <div className="text-xs text-amber-100 leading-relaxed">
-                    <p className="font-bold text-amber-300">
-                      {isPwaInstalled ? 'Web App Installed!' : 'Instant Web App (Recommended)'}
-                    </p>
+              {latestApk.hasApk && latestApk.apkDownloadUrl && (
+                <div className="p-3.5 rounded-2xl bg-emerald-500/10 border border-emerald-500/35 space-y-2.5">
+                  <div>
+                    <div className="flex items-center justify-between gap-2">
+                      <p className="text-xs font-black text-emerald-300 uppercase">
+                        Official Android APK
+                      </p>
+                      {latestApk.versionName && (
+                        <span className="text-[10px] font-mono text-emerald-400 font-bold">
+                          v{latestApk.versionName}
+                        </span>
+                      )}
+                    </div>
                     <p className="text-[11px] text-slate-300 mt-0.5">
-                      {isPwaInstalled
-                        ? 'You are already running the standalone Web App with native Google Login and instant notifications.'
-                        : 'Install directly as a standalone app with Google Login, live status-bar alerts, and zero APK errors.'}
+                      Direct signed Android installer ({latestApk.apkSizeBytes ? `${(latestApk.apkSizeBytes / (1024 * 1024)).toFixed(2)} MB` : 'Ready'}).
                     </p>
                   </div>
-                  <PWAInstallButton />
+                  <a
+                    href={latestApk.apkDownloadUrl}
+                    download={latestApk.apkFileName || `${appName}.apk`}
+                    className="w-full py-2.5 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-black uppercase tracking-wider flex items-center justify-center gap-2 transition-colors"
+                  >
+                    <Download size={15} />
+                    Download Android APK
+                  </a>
                 </div>
               )}
 
-              {hasLiveApk ? (
-                <>
-                  <div className="p-3.5 rounded-2xl bg-emerald-500/10 border border-emerald-500/30 flex items-start gap-2.5">
-                    <CheckCircle2 size={18} className="text-emerald-400 shrink-0 mt-0.5" />
-                    <div className="text-xs text-emerald-100 leading-relaxed">
-                      <p className="font-bold">
-                        {apkInstallStarted
-                          ? 'APK Download & Installer Started!'
-                          : 'Android APK Package'}
-                      </p>
-                      <p className="text-[11px] text-emerald-200/80 mt-0.5">
-                        Tap <span className="font-bold text-white">Install / Update</span> when Android asks to confirm. If prompted, allow &ldquo;Install unknown apps&rdquo; for your browser.
-                      </p>
-                    </div>
-                  </div>
+              <div className="p-3.5 rounded-2xl bg-amber-500/10 border border-amber-500/30 space-y-2.5">
+                <div className="text-xs text-amber-100 leading-relaxed">
+                  <p className="font-bold text-amber-300">
+                    {isPwaInstalled ? 'Web App Installed!' : 'Instant Web App'}
+                  </p>
+                  <p className="text-[11px] text-slate-300 mt-0.5">
+                    {isPwaInstalled
+                      ? 'You are already running the standalone Web App with native Google Login and live alerts.'
+                      : 'Install directly to your Home Screen for fast full-screen launch, Google Login, and instant push notifications.'}
+                  </p>
+                </div>
+                <PWAInstallButton />
+              </div>
 
-                  {apkRelease.releaseNotes && (
-                    <div className="p-3 rounded-2xl bg-black/40 border border-slate-800 space-y-1">
-                      <p className="text-[10px] font-black uppercase tracking-wider text-amber-400">
-                        What&apos;s New in v{apkRelease.versionName}
-                      </p>
-                      <p className="text-xs text-slate-200 leading-relaxed whitespace-pre-line">
-                        {apkRelease.releaseNotes}
-                      </p>
-                    </div>
-                  )}
-
-                  <div className="flex gap-2.5 pt-1">
-                    <button
-                      type="button"
-                      onClick={() => setIsGetAppOpen(false)}
-                      className="px-4 py-3 rounded-xl bg-white/10 hover:bg-white/15 text-xs font-bold text-slate-200"
-                    >
-                      Close
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        const ok = triggerApkInstall(
-                          apkRelease.hostedApkUrl.trim(),
-                          apkRelease.apkFileName || 'sheru-esports.apk'
-                        );
-                        setApkInstallStarted(ok);
-                      }}
-                      className="flex-1 py-3 px-4 rounded-xl bg-white/15 hover:bg-white/20 text-white text-xs font-black uppercase tracking-wider flex items-center justify-center gap-2 border border-white/15"
-                    >
-                      <Download size={15} />
-                      <span>Download APK</span>
-                    </button>
-                  </div>
-
-                  <div className="grid grid-cols-2 gap-2">
-                    <button
-                      type="button"
-                      onClick={() => {
-                        const url = resolvePublicApkUrl(apkRelease.hostedApkUrl.trim());
-                        if (!url) return;
-                        try {
-                          navigator.clipboard?.writeText(url)?.catch(() => {});
-                        } catch {
-                          // ignore clipboard errors
-                        }
-                        setCopiedApkLink(true);
-                        setTimeout(() => setCopiedApkLink(false), 2000);
-                      }}
-                      className="py-2.5 px-3 rounded-xl bg-white/5 hover:bg-white/10 border border-white/10 text-[11px] font-bold text-slate-200 flex items-center justify-center gap-1.5"
-                    >
-                      <Copy size={13} />
-                      <span>{copiedApkLink ? 'Link Copied!' : 'Copy Link'}</span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        const url = resolvePublicApkUrl(apkRelease.hostedApkUrl.trim());
-                        if (url) openExternalSafely(url);
-                      }}
-                      className="py-2.5 px-3 rounded-xl bg-white/5 hover:bg-white/10 border border-white/10 text-[11px] font-bold text-slate-200 flex items-center justify-center gap-1.5"
-                    >
-                      <ExternalLink size={13} />
-                      <span>Open in Browser</span>
-                    </button>
-                  </div>
-                </>
-              ) : (
-                <button
-                  type="button"
-                  onClick={() => setIsGetAppOpen(false)}
-                  className="w-full py-3 rounded-xl bg-white/10 hover:bg-white/15 text-xs font-bold text-white"
-                >
-                  Close
-                </button>
-              )}
+              <button
+                type="button"
+                onClick={() => setIsGetAppOpen(false)}
+                className="w-full py-3 rounded-xl bg-white/10 hover:bg-white/15 text-xs font-bold text-white"
+              >
+                Close
+              </button>
             </motion.div>
           </div>
         )}

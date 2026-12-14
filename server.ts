@@ -8,12 +8,9 @@ import {
   collection, 
   query, 
   where, 
-  getDocs, 
-  doc, 
-  getDoc 
+  getDocs
 } from "firebase/firestore";
 import { initializeApp, getApps, getApp, cert } from "firebase-admin/app";
-import { getAuth } from "firebase-admin/auth";
 import { getFirestore, FieldValue } from "firebase-admin/firestore";
 import cors from "cors";
 import crypto from "crypto";
@@ -25,10 +22,25 @@ import {
   fetchZapUpiConfigViaRest,
   fetchUserProfileViaRest,
   createPendingTransactionViaRest,
-  updateTransactionStatusViaRest
+  updateTransactionStatusViaRest,
+  buildDepositNotifDocIdRest,
+  createDepositNotificationViaRest
 } from "./lib/firestoreRest.js";
 import { handleIpGuardRequest } from "./api/lib/ip-guard-core.js";
 import { interpretZapUpiResponse } from "./api/zapupi/lib/zapupi-status.js";
+import {
+  loadWebAppConfig,
+  saveWebAppConfig,
+  hasSavedKeystore,
+  resolveBuildArtifactPath,
+  validatePublicHttpsUrl,
+  verifyCallerAdmin,
+  validateAndSanitizeWebAppInput,
+  buildDynamicManifestJson,
+  buildDynamicAssetLinksJson,
+  startCloudApkBuild,
+  pollApkBuildJob,
+} from "./lib/webappBuilder.js";
 
 dotenv.config();
 
@@ -181,6 +193,21 @@ async function startServer() {
   // Serve uploads statically
   serverApp.use("/uploads", express.static(uploadsDir));
   serverApp.use("/public/uploads", express.static(uploadsDir));
+
+  // Dynamic PWA Manifest & Android Digital Asset Links (mounted BEFORE Vite/static middleware)
+  serverApp.get("/manifest.json", (_req, res) => {
+    const cfg = loadWebAppConfig();
+    res.setHeader("Content-Type", "application/manifest+json; charset=utf-8");
+    res.setHeader("Cache-Control", "no-cache, max-age=0");
+    return res.status(200).json(buildDynamicManifestJson(cfg));
+  });
+
+  serverApp.get("/.well-known/assetlinks.json", (_req, res) => {
+    const cfg = loadWebAppConfig();
+    res.setHeader("Content-Type", "application/json; charset=utf-8");
+    res.setHeader("Cache-Control", "no-cache, max-age=0");
+    return res.status(200).json(buildDynamicAssetLinksJson(cfg));
+  });
   
   // Middleware to capture raw body for webhook verification and support large uncompressed image uploads
   serverApp.use(express.json({
@@ -276,17 +303,19 @@ async function startServer() {
         }
       }
 
-      // Save raw uncompressed image directly to uploads folder
+      const ALLOWED_IMAGE_EXTS = new Set(["png", "jpg", "jpeg", "webp", "gif"]);
       let ext = "png";
       let base64Data = imageBase64;
       if (imageBase64.startsWith("data:")) {
         const match = imageBase64.match(/^data:image\/([a-zA-Z0-9+]+);base64,(.+)$/);
         if (match) {
-          ext = match[1] === "jpeg" ? "jpg" : match[1];
+          const candidate = match[1] === "jpeg" ? "jpg" : match[1].toLowerCase();
+          if (ALLOWED_IMAGE_EXTS.has(candidate)) ext = candidate;
           base64Data = match[2];
         }
       } else if (filename && filename.includes(".")) {
-        ext = filename.split(".").pop().toLowerCase();
+        const candidate = String(filename.split(".").pop() || "").toLowerCase().replace(/[^a-z0-9]/g, "");
+        if (ALLOWED_IMAGE_EXTS.has(candidate)) ext = candidate;
       }
 
       const safeName = `match_${Date.now()}_${Math.random().toString(36).substring(2, 7)}.${ext}`;
@@ -612,6 +641,28 @@ async function startServer() {
         "stats.totalDeposited": FieldValue.increment(depositAmount)
       });
 
+      const notifId = buildDepositNotifDocIdRest(orderId);
+      const amtText = depositAmount.toLocaleString("en-IN");
+      const utrPart = utr ? ` (UTR: ${utr})` : "";
+      const notifRef = firestore.collection("notifications").doc(notifId);
+      t.set(
+        notifRef,
+        {
+          title: `Deposit Successful: ₹${amtText}`,
+          message: `₹${amtText} has been added to your Deposit Wallet via ZapUPI${utrPart}.`,
+          type: "deposit",
+          audience: "user",
+          amount: depositAmount,
+          targetUserId: userId,
+          actionPage: "wallet",
+          actionText: "View Wallet",
+          readBy: [],
+          createdAt: FieldValue.serverTimestamp(),
+          createdAtMs: Date.now()
+        },
+        { merge: true }
+      );
+
       return { success: true };
     });
   }
@@ -740,6 +791,18 @@ async function startServer() {
         } catch {
           walletCredited = false;
         }
+        if (orderOwnerUid || authInfo.uid) {
+          await createDepositNotificationViaRest({
+            projectId: preferredProjectId,
+            databaseId,
+            idToken: authInfo.idToken,
+            orderId: order_id,
+            userId: orderOwnerUid || authInfo.uid,
+            amount,
+            outcome: "completed",
+            utr
+          }).catch(() => {});
+        }
         return res.json({ success: true, status: "success", walletCredited, amount, txn_id: txId, utr });
       }
 
@@ -747,6 +810,7 @@ async function startServer() {
         const cancelTitle =
           status === "failed" ? "Deposit Failed (ZapUPI)" : "Deposit Cancelled (ZapUPI)";
         let updatedCancel = false;
+        const targetUid = orderOwnerUid || authInfo.uid;
         if (firestore) {
           try {
             const ref = firestore.collection("transactions").doc(order_id);
@@ -759,6 +823,26 @@ async function startServer() {
                   title: cancelTitle,
                   updatedAt: FieldValue.serverTimestamp()
                 });
+                const amt = Number(snap.data()?.amount || originalAmount || 0);
+                const amtText = amt > 0 ? ` of ₹${amt.toLocaleString("en-IN")}` : "";
+                const notifRef = firestore.collection("notifications").doc(buildDepositNotifDocIdRest(order_id));
+                t.set(
+                  notifRef,
+                  {
+                    title: "Deposit Failed / Cancelled",
+                    message: `Your ZapUPI deposit${amtText} could not be completed. No money was charged.`,
+                    type: "alert",
+                    audience: "user",
+                    amount: amt,
+                    targetUserId: snap.data()?.userId || targetUid,
+                    actionPage: "wallet",
+                    actionText: "Check Wallet",
+                    readBy: [],
+                    createdAt: FieldValue.serverTimestamp(),
+                    createdAtMs: Date.now()
+                  },
+                  { merge: true }
+                );
                 updatedCancel = true;
               }
             });
@@ -775,6 +859,17 @@ async function startServer() {
             status: "failed",
             title: cancelTitle
           });
+          if (targetUid) {
+            await createDepositNotificationViaRest({
+              projectId: preferredProjectId,
+              databaseId,
+              idToken: authInfo.idToken,
+              orderId: order_id,
+              userId: targetUid,
+              amount: originalAmount,
+              outcome: "failed"
+            }).catch(() => {});
+          }
         }
         return res.json({
           success: false,
@@ -877,7 +972,33 @@ async function startServer() {
           const ref = firestore.collection("transactions").doc(orderIdFinal);
           const snap = await ref.get();
           if (snap.exists && snap.data()?.status !== "completed") {
+            const td = snap.data() || {};
+            const amt = Number(td.amount || amountFinal || 0);
+            const parts = orderIdFinal.split("_");
+            const targetUid = td.userId || (parts.length >= 3 && parts[0] === "zap" ? parts.slice(2).join("_") : "");
             await ref.update({ status: "failed", title: "Deposit Failed (ZapUPI)", updatedAt: FieldValue.serverTimestamp() });
+            if (targetUid) {
+              const amtText = amt > 0 ? ` of ₹${amt.toLocaleString("en-IN")}` : "";
+              await firestore
+                .collection("notifications")
+                .doc(buildDepositNotifDocIdRest(orderIdFinal))
+                .set(
+                  {
+                    title: "Deposit Failed / Cancelled",
+                    message: `Your ZapUPI deposit${amtText} failed. No money was charged from your wallet.`,
+                    type: "alert",
+                    audience: "user",
+                    amount: amt,
+                    targetUserId: targetUid,
+                    actionPage: "wallet",
+                    actionText: "Check Wallet",
+                    readBy: [],
+                    createdAt: FieldValue.serverTimestamp(),
+                    createdAtMs: Date.now()
+                  },
+                  { merge: true }
+                );
+            }
           }
         } catch {
           // ignore
@@ -888,264 +1009,6 @@ async function startServer() {
     } catch (error: any) {
       console.error("[ZapUPI Webhook] CRITICAL ERROR:", error.message);
       return res.status(500).send("Internal Server Error");
-    }
-  });
-
-  // Digital Asset Links for Fullscreen Android TWA APK (removes browser top bar)
-  serverApp.get(["/.well-known/assetlinks.json", "/api/assetlinks"], async (req, res) => {
-    const defaultPkg = "com.sheruesports.app";
-    const defaultSha =
-      "20:BA:0B:4E:DF:95:18:09:2F:0E:50:14:60:98:F7:A2:81:F4:E5:6E:19:5E:53:CF:7A:85:E5:CE:54:A7:9D:72";
-    const fingerprintMap = new Map<string, Set<string>>();
-    const addTarget = (pkg?: unknown, sha?: unknown) => {
-      if (typeof pkg !== "string" || typeof sha !== "string") return;
-      const cleanPkg = pkg.trim();
-      const cleanSha = sha.trim().toUpperCase();
-      if (!cleanPkg || !cleanSha) return;
-      if (!fingerprintMap.has(cleanPkg)) fingerprintMap.set(cleanPkg, new Set());
-      fingerprintMap.get(cleanPkg)!.add(cleanSha);
-    };
-    addTarget(defaultPkg, defaultSha);
-
-    try {
-      if (firestore) {
-        const snap = await firestore.collection("appSettings").doc("apk_builder").get();
-        if (snap.exists) {
-          const data = snap.data() || {};
-          if (typeof data.packageName === "string" && data.packageName.trim()) {
-            addTarget(data.packageName.trim(), defaultSha);
-          }
-          if (typeof data.sha256Fingerprint === "string" && typeof data.packageName === "string") {
-            addTarget(data.packageName, data.sha256Fingerprint);
-          }
-          if (Array.isArray(data.assetLinksEntries)) {
-            for (const entry of data.assetLinksEntries) {
-              addTarget(entry?.packageName, entry?.sha256);
-            }
-          }
-        }
-      }
-    } catch {
-      // keep default fingerprint fallback
-    }
-
-    const payload = Array.from(fingerprintMap.entries()).map(([package_name, shaSet]) => ({
-      relation: ["delegate_permission/common.handle_all_urls"],
-      target: {
-        namespace: "android_app",
-        package_name,
-        sha256_cert_fingerprints: Array.from(shaSet),
-      },
-    }));
-
-    res.setHeader("Content-Type", "application/json; charset=utf-8");
-    res.setHeader("Cache-Control", "public, max-age=60");
-    return res.status(200).json(payload);
-  });
-
-  const ADMIN_UID_VAL = "GPKoi6Urg4gAHDsqyH4ohwrtgCn1";
-  const ADMIN_EMAIL_VAL = "akashrana1736@gmail.com";
-
-  const verifyAdminCaller = async (req: express.Request): Promise<boolean> => {
-    const authHeader = String(req.headers.authorization || "");
-    if (!authHeader.startsWith("Bearer ")) return false;
-    const token = authHeader.slice(7).trim();
-    if (!token) return false;
-
-    if (app) {
-      try {
-        const decoded = await getAuth(app).verifyIdToken(token);
-        const uid = String(decoded.uid || "");
-        const email = String(decoded.email || "").toLowerCase();
-        if (uid === ADMIN_UID_VAL || (Boolean(decoded.email_verified) && email === ADMIN_EMAIL_VAL)) {
-          return true;
-        }
-      } catch {
-        // Fallback to Identity Toolkit REST lookup if Admin SDK lacks IAM
-      }
-    }
-
-    const webApiKey = process.env.FIREBASE_WEB_API_KEY || firebaseConfig.apiKey || "";
-    if (!webApiKey) return false;
-    try {
-      const lookupRes = await fetch(
-        `https://identitytoolkit.googleapis.com/v1/accounts:lookup?key=${encodeURIComponent(webApiKey)}`,
-        {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ idToken: token }),
-        }
-      );
-      if (!lookupRes.ok) return false;
-      const lookupJson: any = await lookupRes.json();
-      const user = lookupJson?.users?.[0];
-      if (!user) return false;
-      const uid = String(user.localId || "");
-      const email = String(user.email || "").toLowerCase();
-      return uid === ADMIN_UID_VAL || (Boolean(user.emailVerified) && email === ADMIN_EMAIL_VAL);
-    } catch {
-      return false;
-    }
-  };
-
-  const firestoreRestBase = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
-    preferredProjectId
-  )}/databases/${encodeURIComponent(databaseId)}/documents`;
-
-  const readApkDocSafe = async (collectionName: string, docId: string): Promise<Record<string, any> | null> => {
-    if (firestore) {
-      try {
-        const snap = await firestore.collection(collectionName).doc(docId).get();
-        if (snap.exists) {
-          return snap.data() || null;
-        }
-      } catch {
-        // Fall through to client SDK / REST fallback
-      }
-    }
-
-    try {
-      const snap = await getDoc(doc(frontendFirestore, collectionName, docId));
-      if (snap.exists()) {
-        return snap.data() || null;
-      }
-    } catch {
-      // Fall through to REST fallback
-    }
-
-    try {
-      const restRes = await fetch(
-        `${firestoreRestBase}/${encodeURIComponent(collectionName)}/${encodeURIComponent(docId)}`
-      );
-      if (!restRes.ok) return null;
-      const json: any = await restRes.json();
-      const fields = json?.fields || {};
-      const readNum = (f: any) =>
-        typeof f?.integerValue === "string" || typeof f?.integerValue === "number"
-          ? Number(f.integerValue)
-          : typeof f?.doubleValue === "number"
-            ? f.doubleValue
-            : 0;
-      return {
-        releaseId: typeof fields.releaseId?.stringValue === "string" ? fields.releaseId.stringValue : "",
-        fileName: typeof fields.fileName?.stringValue === "string" ? fields.fileName.stringValue : "",
-        sizeBytes: readNum(fields.sizeBytes),
-        chunkCount: readNum(fields.chunkCount),
-        data: typeof fields.data?.stringValue === "string" ? fields.data.stringValue : "",
-      };
-    } catch {
-      return null;
-    }
-  };
-
-  // Serve chunk-assembled Android APK binary directly with proper Android MIME headers
-  serverApp.get("/api/download-apk", async (req, res) => {
-    try {
-      const rawId = typeof req.query?.id === "string" && req.query.id.trim() ? req.query.id.trim() : "latest";
-      if (!/^[a-zA-Z0-9_-]{3,128}$/.test(rawId)) {
-        return res.status(400).json({ success: false, error: "Invalid release id" });
-      }
-
-      const meta = await readApkDocSafe("apkReleases", rawId);
-      if (!meta || !meta.chunkCount) {
-        return res.status(404).json({
-          success: false,
-          error: "No APK release hosted yet. Build & push an APK from Admin -> APK Builder.",
-        });
-      }
-
-      const actualReleaseId =
-        typeof meta.releaseId === "string" && /^[a-zA-Z0-9_-]{3,128}$/.test(meta.releaseId)
-          ? meta.releaseId
-          : rawId;
-      const chunkCount = Math.max(1, Math.min(80, Math.floor(Number(meta.chunkCount) || 0)));
-      const cleanName =
-        String(meta.fileName || "sheru-esports.apk")
-          .replace(/[^a-zA-Z0-9._-]/g, "-")
-          .replace(/^-+/, "")
-          .slice(0, 96) || "sheru-esports.apk";
-      const fileName = cleanName.toLowerCase().endsWith(".apk") ? cleanName : `${cleanName}.apk`;
-      const sizeBytes = Math.max(0, Math.floor(Number(meta.sizeBytes) || 0));
-
-      res.setHeader("Content-Type", "application/vnd.android.package-archive");
-      res.setHeader("Content-Disposition", `attachment; filename="${fileName}"`);
-      res.setHeader("X-Content-Type-Options", "nosniff");
-      res.setHeader("Cache-Control", "public, max-age=300");
-      if (sizeBytes > 0) {
-        res.setHeader("Content-Length", String(sizeBytes));
-      }
-
-      if (req.method === "HEAD") {
-        return res.status(200).end();
-      }
-
-      const buffers: Buffer[] = new Array(chunkCount);
-      const batchSize = 4;
-      for (let start = 0; start < chunkCount; start += batchSize) {
-        const end = Math.min(chunkCount, start + batchSize);
-        const indices = Array.from({ length: end - start }, (_, k) => start + k);
-        await Promise.all(
-          indices.map(async (idx) => {
-            const chunkDoc = await readApkDocSafe("apkChunks", `${actualReleaseId}_${idx}`);
-            const base64 = typeof chunkDoc?.data === "string" ? chunkDoc.data : "";
-            if (!base64) {
-              throw new Error(`Missing APK chunk ${idx + 1}/${chunkCount}`);
-            }
-            buffers[idx] = Buffer.from(base64, "base64");
-          })
-        );
-      }
-
-      const finalApk = Buffer.concat(buffers);
-      res.setHeader("Content-Length", String(finalApk.length));
-      return res.status(200).send(finalApk);
-    } catch (err: any) {
-      console.error("[download-apk] Error:", err?.message || err);
-      return res.status(500).json({
-        success: false,
-        error: "Failed to stream APK file. Try opening /install-app directly.",
-      });
-    }
-  });
-
-  // Upload APK binary fallback when running on Node/Express server (Admin only)
-  serverApp.post("/api/upload-apk", async (req, res) => {
-    try {
-      const isAuthorized = await verifyAdminCaller(req);
-      if (!isAuthorized) {
-        return res.status(403).json({ success: false, error: "Admin authentication required." });
-      }
-
-      const { apkBase64, fileName } = req.body || {};
-      if (!apkBase64 || typeof apkBase64 !== "string") {
-        return res.status(400).json({ success: false, error: "Missing apkBase64 payload" });
-      }
-      const baseName = path.basename(String(fileName || "sheru-esports-latest.apk"));
-      const cleanName =
-        baseName
-          .replace(/[^a-zA-Z0-9._-]/g, "-")
-          .replace(/^-+/, "")
-          .slice(0, 96) || "sheru-esports-latest.apk";
-      const finalName = cleanName.toLowerCase().endsWith(".apk") ? cleanName : `${cleanName}.apk`;
-      const apksDir = path.resolve(uploadsDir, "apks");
-      fs.mkdirSync(apksDir, { recursive: true });
-      const targetPath = path.resolve(apksDir, finalName);
-      if (!targetPath.startsWith(`${apksDir}${path.sep}`)) {
-        return res.status(400).json({ success: false, error: "Invalid file path" });
-      }
-      const raw = apkBase64.includes(",") ? apkBase64.split(",")[1] : apkBase64;
-      const buf = Buffer.from(raw, "base64");
-      if (buf.length < 1000 || buf.length > 25 * 1024 * 1024) {
-        return res.status(400).json({ success: false, error: "Invalid APK binary size" });
-      }
-      fs.writeFileSync(targetPath, buf);
-      return res.status(200).json({
-        success: true,
-        url: `/uploads/apks/${finalName}`,
-        sizeBytes: buf.length,
-      });
-    } catch (err: any) {
-      return res.status(500).json({ success: false, error: err?.message || "Failed to store APK" });
     }
   });
 
@@ -1161,6 +1024,210 @@ async function startServer() {
     } catch (err: any) {
       return res.status(500).json({ ok: false, error: err?.message || "IP verification failed" });
     }
+  });
+
+  // ============================================================================
+  // Admin Zero-GitHub WebApp & Android APK Builder Endpoints
+  // ============================================================================
+  serverApp.get("/api/webapp/latest", (_req, res) => {
+    const cfg = loadWebAppConfig();
+    const last = cfg.lastBuild;
+    if (!cfg.publishToUsers || !last?.apkFileName) {
+      return res.json({ hasApk: false });
+    }
+    const safePath = resolveBuildArtifactPath(last.apkFileName);
+    if (!safePath || !fs.existsSync(safePath)) {
+      return res.json({ hasApk: false });
+    }
+    return res.json({
+      hasApk: true,
+      apkDownloadUrl: `/api/webapp/download/${encodeURIComponent(last.apkFileName)}`,
+      apkFileName: last.apkFileName,
+      appName: cfg.appName,
+      versionName: last.appVersion,
+      versionCode: last.versionCode,
+      apkSizeBytes: last.apkSizeBytes,
+      builtAt: last.builtAt,
+      engine: last.engine,
+    });
+  });
+
+  serverApp.get("/api/webapp/config", async (req, res) => {
+    const adminCaller = await verifyCallerAdmin(
+      req.headers.authorization,
+      app,
+      firebaseConfig.apiKey || ""
+    );
+    if (!adminCaller) {
+      return res.status(401).json({ success: false, error: "Admin authentication required." });
+    }
+    const config = loadWebAppConfig();
+    return res.json({
+      success: true,
+      config,
+      hasSavedKeystore: hasSavedKeystore(),
+    });
+  });
+
+  serverApp.post("/api/webapp/config", async (req, res) => {
+    const adminCaller = await verifyCallerAdmin(
+      req.headers.authorization,
+      app,
+      firebaseConfig.apiKey || ""
+    );
+    if (!adminCaller) {
+      return res.status(401).json({ success: false, error: "Admin authentication required." });
+    }
+
+    const existing = loadWebAppConfig();
+    const validated = validateAndSanitizeWebAppInput(req.body, existing);
+    if ("error" in validated) {
+      return res.status(400).json({ success: false, error: validated.error });
+    }
+
+    const urlCheck = await validatePublicHttpsUrl(validated.config.appUrl);
+    if ("error" in urlCheck) {
+      return res.status(400).json({ success: false, error: urlCheck.error });
+    }
+
+    const saved = saveWebAppConfig(validated.config);
+    return res.json({
+      success: true,
+      config: saved,
+      hasSavedKeystore: hasSavedKeystore(),
+    });
+  });
+
+  serverApp.post("/api/webapp/upload-icon", async (req, res) => {
+    const adminCaller = await verifyCallerAdmin(
+      req.headers.authorization,
+      app,
+      firebaseConfig.apiKey || ""
+    );
+    if (!adminCaller) {
+      return res.status(401).json({ success: false, error: "Admin authentication required." });
+    }
+
+    try {
+      const rawDataUrl = String(req.body?.imageBase64 || "");
+      const match = rawDataUrl.match(/^data:image\/(png|jpeg|jpg|webp);base64,(.+)$/i);
+      if (!match) {
+        return res.status(400).json({
+          success: false,
+          error: "Please upload a valid PNG, JPG, or WEBP square icon image.",
+        });
+      }
+      const ext = match[1].toLowerCase() === "jpeg" ? "jpg" : match[1].toLowerCase();
+      const buf = Buffer.from(match[2], "base64");
+      if (buf.length < 100 || buf.length > 6 * 1024 * 1024) {
+        return res.status(400).json({
+          success: false,
+          error: "Icon size must be under 6 MB.",
+        });
+      }
+
+      const fileName = `webapp_icon_${Date.now()}_${crypto.randomBytes(3).toString("hex")}.${ext}`;
+      const targetPath = path.resolve(uploadsDir, fileName);
+      if (!targetPath.startsWith(uploadsDir + path.sep)) {
+        return res.status(400).json({ success: false, error: "Invalid upload path." });
+      }
+      fs.writeFileSync(targetPath, buf);
+      return res.json({ success: true, url: `/uploads/${fileName}` });
+    } catch (err: any) {
+      return res.status(500).json({ success: false, error: err?.message || "Failed to save icon." });
+    }
+  });
+
+  serverApp.post("/api/webapp/build-apk", async (req, res) => {
+    const adminCaller = await verifyCallerAdmin(
+      req.headers.authorization,
+      app,
+      firebaseConfig.apiKey || ""
+    );
+    if (!adminCaller) {
+      return res.status(401).json({ success: false, error: "Admin authentication required." });
+    }
+
+    const existing = loadWebAppConfig();
+    const validated = validateAndSanitizeWebAppInput(req.body, existing);
+    if ("error" in validated) {
+      return res.status(400).json({ success: false, error: validated.error });
+    }
+
+    const urlCheck = await validatePublicHttpsUrl(validated.config.appUrl);
+    if ("error" in urlCheck) {
+      return res.status(400).json({ success: false, error: urlCheck.error });
+    }
+
+    const savedCfg = saveWebAppConfig(validated.config);
+    const started = await startCloudApkBuild(savedCfg);
+    if ("error" in started) {
+      return res.status(400).json({ success: false, error: started.error });
+    }
+
+    return res.json({
+      success: true,
+      buildId: started.job.buildId,
+      status: started.job.status,
+      progress: started.job.progress,
+      logs: started.job.logs,
+    });
+  });
+
+  serverApp.get("/api/webapp/build-status/:buildId", async (req, res) => {
+    const adminCaller = await verifyCallerAdmin(
+      req.headers.authorization,
+      app,
+      firebaseConfig.apiKey || ""
+    );
+    if (!adminCaller) {
+      return res.status(401).json({ success: false, error: "Admin authentication required." });
+    }
+
+    const buildId = String(req.params.buildId || "").trim();
+    if (!/^apk_[0-9]+_[a-f0-9]{8}$/.test(buildId)) {
+      return res.status(400).json({ success: false, error: "Invalid buildId." });
+    }
+
+    const job = await pollApkBuildJob(buildId);
+    if (!job) {
+      return res.status(404).json({ success: false, error: "Build session not found or expired." });
+    }
+
+    return res.json({
+      success: true,
+      buildId: job.buildId,
+      status: job.status,
+      progress: job.progress,
+      logs: job.logs,
+      error: job.error || null,
+      result: job.result
+        ? {
+            ...job.result,
+            apkDownloadUrl: `/api/webapp/download/${encodeURIComponent(job.result.apkFileName)}`,
+            aabDownloadUrl: job.result.aabFileName
+              ? `/api/webapp/download/${encodeURIComponent(job.result.aabFileName)}`
+              : null,
+          }
+        : null,
+    });
+  });
+
+  serverApp.get("/api/webapp/download/:fileName", (req, res) => {
+    const fileName = String(req.params.fileName || "");
+    const safePath = resolveBuildArtifactPath(fileName);
+    if (!safePath || !fs.existsSync(safePath)) {
+      return res.status(404).json({ success: false, error: "APK artifact not found." });
+    }
+    const cleanFileName = path.basename(safePath);
+    const contentType = cleanFileName.endsWith(".apk")
+      ? "application/vnd.android.package-archive"
+      : "application/octet-stream";
+    res.setHeader("Content-Type", contentType);
+    res.setHeader("Content-Disposition", `attachment; filename="${cleanFileName}"`);
+    res.setHeader("X-Content-Type-Options", "nosniff");
+    res.setHeader("Cache-Control", "no-store");
+    return res.sendFile(safePath);
   });
 
   // API Catch-all for undefined routes

@@ -83,77 +83,6 @@
             "updatedAt": { "type": "number" }
           }
         },
-        "apkBuilder": {
-          "type": "object",
-          "properties": {
-            "appName": { "type": "string" },
-            "appUrl": { "type": "string" },
-            "packageName": { "type": "string" },
-            "versionName": { "type": "string" },
-            "versionCode": { "type": "number" },
-            "themeColor": { "type": "string" },
-            "accentColor": { "type": "string" },
-            "orientation": { "type": "string", "enum": ["portrait", "sensor"] },
-            "iconUrl": { "type": "string" },
-            "enableNotifications": { "type": "boolean" },
-            "enableFileUploads": { "type": "boolean" },
-            "enableUpiDeepLinks": { "type": "boolean" },
-            "enablePullToRefresh": { "type": "boolean" },
-            "enableCleartextTraffic": { "type": "boolean" },
-            "hostedApkUrl": { "type": "string" },
-            "apkFileName": { "type": "string" },
-            "apkSizeBytes": { "type": "number" },
-            "sha256Fingerprint": { "type": "string" },
-            "releaseNotes": { "type": "string" },
-            "permissions": {
-              "type": "object",
-              "properties": {
-                "notifications": { "type": "boolean" },
-                "camera": { "type": "boolean" },
-                "microphone": { "type": "boolean" },
-                "storageMedia": { "type": "boolean" },
-                "location": { "type": "boolean" },
-                "contacts": { "type": "boolean" },
-                "installPackages": { "type": "boolean" },
-                "networkState": { "type": "boolean" },
-                "vibrate": { "type": "boolean" },
-                "wakeLock": { "type": "boolean" }
-              }
-            }
-          }
-        },
-        "apkRelease": {
-          "type": "object",
-          "properties": {
-            "appName": { "type": "string" },
-            "packageName": { "type": "string" },
-            "versionName": { "type": "string" },
-            "versionCode": { "type": "number" },
-            "hostedApkUrl": { "type": "string" },
-            "apkFileName": { "type": "string" },
-            "apkSizeBytes": { "type": "number" },
-            "sha256Fingerprint": { "type": "string" },
-            "releaseNotes": { "type": "string" },
-            "pushUpdateEnabled": { "type": "boolean" },
-            "pushedAt": { "type": "number" },
-            "updatedAt": { "type": "string", "format": "date-time" },
-            "permissions": {
-              "type": "object",
-              "properties": {
-                "notifications": { "type": "boolean" },
-                "camera": { "type": "boolean" },
-                "microphone": { "type": "boolean" },
-                "storageMedia": { "type": "boolean" },
-                "location": { "type": "boolean" },
-                "contacts": { "type": "boolean" },
-                "installPackages": { "type": "boolean" },
-                "networkState": { "type": "boolean" },
-                "vibrate": { "type": "boolean" },
-                "wakeLock": { "type": "boolean" }
-              }
-            }
-          }
-        },
         "socialMedia": {
           "type": "object",
           "properties": {
@@ -193,6 +122,23 @@
             "maxAccountsPerIp": { "type": "number" },
             "updatedAt": { "type": "string", "format": "date-time" }
           }
+        },
+        "webappConfig": {
+          "type": "object",
+          "properties": {
+            "appName": { "type": "string" },
+            "shortName": { "type": "string" },
+            "packageId": { "type": "string" },
+            "versionName": { "type": "string" },
+            "versionCode": { "type": "number" },
+            "appUrl": { "type": "string" },
+            "engine": { "type": "string", "enum": ["twa_customtabs", "webview"] },
+            "display": { "type": "string", "enum": ["standalone", "fullscreen"] },
+            "orientation": { "type": "string", "enum": ["portrait", "default"] },
+            "enableNotifications": { "type": "boolean" },
+            "publishToUsers": { "type": "boolean" },
+            "updatedAt": { "type": "number" }
+          }
         }
       }
     },
@@ -211,20 +157,30 @@
     },
     "AppNotification": {
       "title": "App Notification",
-      "description": "Push & in-app notification created by Admin",
+      "description": "Real-time user, match, financial, and admin broadcast notification",
       "type": "object",
       "properties": {
-        "title": { "type": "string" },
-        "message": { "type": "string" },
-        "type": { "type": "string" },
-        "audience": { "type": "string" },
-        "targetMatchId": { "type": "string" },
-        "targetUserId": { "type": "string" },
-        "actionPage": { "type": "string" },
-        "imageUrl": { "type": "string" },
-        "readBy": { "type": "array", "items": { "type": "string" } }
+        "title": { "type": "string", "maxLength": 160 },
+        "message": { "type": "string", "maxLength": 800 },
+        "type": {
+          "type": "string",
+          "enum": ["deposit", "withdrawal", "win", "refund", "reward", "room_creds", "tournament", "offer", "wallet", "fairplay", "alert"]
+        },
+        "audience": { "type": "string", "enum": ["all", "match", "user"] },
+        "amount": { "type": "number" },
+        "targetMatchId": { "type": "string", "maxLength": 128 },
+        "targetMatchTitle": { "type": "string", "maxLength": 200 },
+        "targetUserId": { "type": "string", "maxLength": 128 },
+        "targetUsername": { "type": "string", "maxLength": 120 },
+        "actionPage": { "type": "string", "maxLength": 80 },
+        "actionUrl": { "type": "string", "maxLength": 500 },
+        "actionText": { "type": "string", "maxLength": 80 },
+        "imageUrl": { "type": "string", "maxLength": 350000 },
+        "readBy": { "type": "array", "items": { "type": "string" } },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "createdAtMs": { "type": "number" }
       },
-      "required": ["title", "message"]
+      "required": ["title", "message", "type", "audience"]
     },
     "Transaction": {
       "title": "Transaction",
@@ -351,35 +307,6 @@
       },
       "required": ["code", "amount", "walletType", "maxUses", "usedCount", "isActive"]
     },
-    "ApkRelease": {
-      "title": "APK Release",
-      "description": "Cloud-hosted Android APK manifest metadata for /install-app and /api/download-apk",
-      "type": "object",
-      "properties": {
-        "releaseId": { "type": "string" },
-        "fileName": { "type": "string" },
-        "packageName": { "type": "string" },
-        "versionName": { "type": "string" },
-        "versionCode": { "type": "number" },
-        "sha256Fingerprint": { "type": "string" },
-        "sizeBytes": { "type": "number" },
-        "chunkCount": { "type": "number" },
-        "chunkSize": { "type": "number" },
-        "createdAt": { "type": "string", "format": "date-time" }
-      },
-      "required": ["releaseId", "fileName", "packageName", "versionName", "versionCode", "sizeBytes", "chunkCount", "chunkSize", "createdAt"]
-    },
-    "ApkChunk": {
-      "title": "APK Chunk",
-      "description": "Base64-encoded binary slice of a cloud-hosted Android APK package",
-      "type": "object",
-      "properties": {
-        "releaseId": { "type": "string" },
-        "index": { "type": "number" },
-        "data": { "type": "string" }
-      },
-      "required": ["releaseId", "index", "data"]
-    },
     "IpLimit": {
       "title": "IP Limit Record",
       "description": "Tracks registrations per IP address and Admin-granted extra account slots",
@@ -482,7 +409,7 @@
     },
     "/appSettings/{settingId}": {
       "schema": "AppSettings",
-      "description": "Global application configuration including apk_builder, apk_release, security_ip, login_popup, maintenance, social_media, and referral_support"
+      "description": "Global application configuration including branding, security_ip, login_popup, maintenance, social_media, and referral_support"
     },
     "/admins/{adminId}": {
       "schema": "object",
@@ -491,14 +418,6 @@
     "/test/{docId}": {
       "schema": "object",
       "description": "Connectivity check document"
-    },
-    "/apkReleases/{releaseId}": {
-      "schema": "ApkRelease",
-      "description": "Cloud-hosted Android APK release manifests"
-    },
-    "/apkChunks/{chunkId}": {
-      "schema": "ApkChunk",
-      "description": "Chunked Android APK payloads for serverless & direct browser download"
     },
     "/ipLimits/{ipDocId}": {
       "schema": "IpLimit",

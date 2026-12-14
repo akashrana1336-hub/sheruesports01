@@ -21,7 +21,7 @@ interface OrderItem {
   mode: string;
   date: string;
   status: 'confirmed' | 'ongoing' | 'completed';
-  slot?: number;
+  slot?: string | number;
   ign?: string;
 }
 
@@ -72,7 +72,10 @@ export default function MyOrdersModal({ isOpen, onClose, user, onPageChange }: M
             mode: matchData?.mode || 'Custom',
             date: data.joinedAt?.toDate ? data.joinedAt.toDate().toLocaleDateString() : 'Recent',
             status: (matchData?.status || 'confirmed') as any,
-            slot: data.slot,
+            slot:
+              Array.isArray(data.slots) && data.slots.length > 0
+                ? data.slots.join(', #')
+                : data.slot,
             ign: data.ign || data.gameIGN || user.username
           };
         });

@@ -22,6 +22,7 @@ import { doc, increment, runTransaction, collection, serverTimestamp, updateDoc 
 import { useBranding } from '../context/BrandingContext';
 import { INDIAN_BANKS } from '../constants/indianBanks';
 import { useModalBackHandler } from '../hooks/useModalBackHandler';
+import { notifyWithdrawalSubmitted } from '../utils/notificationService';
 
 interface WithdrawProps {
   user: User;
@@ -246,13 +247,22 @@ export default function Withdraw({ user, onPageChange }: WithdrawProps) {
         });
       });
 
+      const destinationLabel =
+        payoutMethod === 'bank'
+          ? `${payoutDetails.bankName} (••${(payoutDetails.accountNumber || '').slice(-4)})`
+          : payoutDetails.upiId || '';
+
+      void notifyWithdrawalSubmitted({
+        userId: auth.currentUser.uid,
+        amount: parsedAmount,
+        method: payoutMethod,
+        destination: destinationLabel,
+      });
+
       setWithdrawalSuccessInfo({
         amount: parsedAmount,
         method: payoutMethod,
-        destination:
-          payoutMethod === 'bank'
-            ? `${payoutDetails.bankName} (••${(payoutDetails.accountNumber || '').slice(-4)})`
-            : payoutDetails.upiId || '',
+        destination: destinationLabel,
       });
     } catch (error: any) {
       setFeedback({ type: 'error', text: error?.message || 'Withdrawal request failed' });

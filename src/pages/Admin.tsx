@@ -19,9 +19,16 @@ import { formatMatchTime } from '../utils/dateUtils';
 import SafeImage from '../components/SafeImage';
 import { uploadOriginalImage } from '../utils/imageCompressor';
 import AdminNotificationsTab from '../components/AdminNotificationsTab';
-import AdminApkBuilderTab from '../components/AdminApkBuilderTab';
+import AdminWebAppBuilderTab from '../components/AdminWebAppBuilderTab';
 import AdminModes from './AdminModes';
 import { useBranding, DEFAULT_APP_NAME, DEFAULT_APP_LOGO } from '../context/BrandingContext';
+import {
+  notifyWithdrawalOutcome,
+  notifyAdminWalletUpdate,
+  notifyRoomCredentials,
+  notifyMatchCancelled,
+  notifyMatchResult,
+} from '../utils/notificationService';
 
 import { 
   collection, doc, onSnapshot, updateDoc, deleteDoc,
@@ -49,8 +56,8 @@ enum AdminTab {
   SETTINGS = 'settings',
   BANNERS = 'banners',
   PAYMENT = 'payment',
-  APK_BUILDER = 'website to apk',
-  IP_SECURITY = 'ip security'
+  IP_SECURITY = 'ip security',
+  WEBAPP_BUILDER = 'webapp builder'
 }
 
 // Built-in rule presets for various game modes and sections
@@ -307,6 +314,20 @@ export default function AdminPage({ onPageChange }: AdminPageProps) {
   const [gatewayModalError, setGatewayModalError] = useState<string | null>(null);
   const [withdrawalActionModal, setWithdrawalActionModal] = useState<{ tx: any; action: 'confirm' | 'reject' } | null>(null);
   const [txActionFeedback, setTxActionFeedback] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
+  const [adminToast, setAdminToast] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
+  const [adminConfirm, setAdminConfirm] = useState<{
+    title: string;
+    message: string;
+    confirmLabel?: string;
+    danger?: boolean;
+    onConfirm: () => Promise<void> | void;
+  } | null>(null);
+  const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const showAdminToast = (type: 'success' | 'error', text: string) => {
+    setAdminToast({ type, text });
+    if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
+    toastTimerRef.current = setTimeout(() => setAdminToast(null), 4200);
+  };
 
   // Modal back handlers
   useModalBackHandler(isDeleteConfirmOpen.isOpen, () => setIsDeleteConfirmOpen({ isOpen: false, matchId: '' }));
@@ -318,6 +339,7 @@ export default function AdminPage({ onPageChange }: AdminPageProps) {
   useModalBackHandler(isGameModalOpen, () => setIsGameModalOpen(false));
   useModalBackHandler(isGatewayModalOpen, () => setIsGatewayModalOpen(false));
   useModalBackHandler(Boolean(withdrawalActionModal), () => setWithdrawalActionModal(null));
+  useModalBackHandler(Boolean(adminConfirm), () => setAdminConfirm(null));
   const [deletingBannerId, setDeletingBannerId] = useState<string | null>(null);
   const [bannerError, setBannerError] = useState<string | null>(null);
   const fileInputRef = React.useRef<HTMLInputElement>(null);
@@ -896,17 +918,25 @@ export default function AdminPage({ onPageChange }: AdminPageProps) {
     }
   };
 
-  const handleDeleteGame = async (g: Game) => {
-    if (!confirm(`Delete game "${g.title}"? Existing matches remain saved in database.`)) return;
-    setIsProcessing(true);
-    try {
-      await deleteDoc(doc(db, 'games', g.id));
-    } catch (e: any) {
-      handleFirestoreError(e, OperationType.DELETE, `games/${g.id}`);
-      alert(e?.message || 'Failed to delete game.');
-    } finally {
-      setIsProcessing(false);
-    }
+  const handleDeleteGame = (g: Game) => {
+    setAdminConfirm({
+      title: 'Delete Game?',
+      message: `Delete game "${g.title}"? Existing matches remain saved in database.`,
+      confirmLabel: 'Delete Game',
+      danger: true,
+      onConfirm: async () => {
+        setIsProcessing(true);
+        try {
+          await deleteDoc(doc(db, 'games', g.id));
+          showAdminToast('success', `Game "${g.title}" deleted.`);
+        } catch (e: any) {
+          handleFirestoreError(e, OperationType.DELETE, `games/${g.id}`);
+          showAdminToast('error', e?.message || 'Failed to delete game.');
+        } finally {
+          setIsProcessing(false);
+        }
+      },
+    });
   };
 
   // Maintenance Mode Handlers
@@ -1037,59 +1067,82 @@ export default function AdminPage({ onPageChange }: AdminPageProps) {
     }
   };
 
-  const handleResetRanksStandings = async () => {
-    if (!confirm('Reset current Weekly/Monthly leaderboard standings from right now?')) return;
-    setIsProcessing(true);
-    setRanksFeedback(null);
-    try {
-      await setDoc(
-        doc(db, 'appSettings', 'referral_support'),
-        { ranksConfig: { ranksResetAt: serverTimestamp() } },
-        { merge: true }
-      );
-      updateLocalRanksConfig({ ranksResetAt: Date.now() });
-      setRanksFeedback({ type: 'success', text: 'Leaderboard period standings reset!' });
-    } catch (e: any) {
-      setRanksFeedback({ type: 'error', text: e?.message || 'Failed to reset standings.' });
-    } finally {
-      setIsProcessing(false);
-    }
+  const handleResetRanksStandings = () => {
+    setAdminConfirm({
+      title: 'Reset Leaderboard?',
+      message: 'Reset current Weekly/Monthly leaderboard standings from right now?',
+      confirmLabel: 'Reset Standings',
+      danger: true,
+      onConfirm: async () => {
+        setIsProcessing(true);
+        setRanksFeedback(null);
+        try {
+          await setDoc(
+            doc(db, 'appSettings', 'referral_support'),
+            { ranksConfig: { ranksResetAt: serverTimestamp() } },
+            { merge: true }
+          );
+          updateLocalRanksConfig({ ranksResetAt: Date.now() });
+          setRanksFeedback({ type: 'success', text: 'Leaderboard period standings reset!' });
+        } catch (e: any) {
+          setRanksFeedback({ type: 'error', text: e?.message || 'Failed to reset standings.' });
+        } finally {
+          setIsProcessing(false);
+        }
+      },
+    });
   };
 
-  const handleResetRevenue = async () => {
-    if (!confirm('Reset dashboard Revenue counter to ₹0 starting from now? (Transaction logs stay preserved)')) return;
-    setIsProcessing(true);
-    try {
-      await setDoc(
-        doc(db, 'appSettings', 'referral_support'),
-        { adminStats: { revenueResetAt: serverTimestamp() } },
-        { merge: true }
-      );
-      updateLocalRevenueResetAt(Date.now());
-    } catch (e: any) {
-      alert(e?.message || 'Failed to reset revenue.');
-    } finally {
-      setIsProcessing(false);
-    }
+  const handleResetRevenue = () => {
+    setAdminConfirm({
+      title: 'Reset Revenue Counter?',
+      message: 'Reset dashboard Revenue counter to ₹0 starting from now? (Transaction logs stay preserved)',
+      confirmLabel: 'Reset Revenue',
+      danger: true,
+      onConfirm: async () => {
+        setIsProcessing(true);
+        try {
+          await setDoc(
+            doc(db, 'appSettings', 'referral_support'),
+            { adminStats: { revenueResetAt: serverTimestamp() } },
+            { merge: true }
+          );
+          updateLocalRevenueResetAt(Date.now());
+          showAdminToast('success', 'Dashboard Revenue counter reset to ₹0.');
+        } catch (e: any) {
+          showAdminToast('error', e?.message || 'Failed to reset revenue.');
+        } finally {
+          setIsProcessing(false);
+        }
+      },
+    });
   };
 
-  const handleDeleteUser = async (u: User) => {
+  const handleDeleteUser = (u: User) => {
     if (!u.id) return;
     if (u.id === auth.currentUser?.uid || u.isAdmin) {
-      alert('Admin accounts cannot be deleted.');
+      showAdminToast('error', 'Admin accounts cannot be deleted.');
       return;
     }
-    if (!confirm(`Delete user "${u.username}" (${u.email}) permanently?`)) return;
-    setIsProcessing(true);
-    try {
-      await deleteDoc(doc(db, 'users', u.id));
-      if (selectedUser?.id === u.id) setSelectedUser(null);
-    } catch (e: any) {
-      alert(e?.message || 'Failed to delete user.');
-      handleFirestoreError(e, OperationType.DELETE, `users/${u.id}`);
-    } finally {
-      setIsProcessing(false);
-    }
+    setAdminConfirm({
+      title: 'Delete User Permanently?',
+      message: `Delete user "${u.username}" (${u.email}) permanently?`,
+      confirmLabel: 'Delete User',
+      danger: true,
+      onConfirm: async () => {
+        setIsProcessing(true);
+        try {
+          await deleteDoc(doc(db, 'users', u.id!));
+          if (selectedUser?.id === u.id) setSelectedUser(null);
+          showAdminToast('success', `User "${u.username}" deleted.`);
+        } catch (e: any) {
+          showAdminToast('error', e?.message || 'Failed to delete user.');
+          handleFirestoreError(e, OperationType.DELETE, `users/${u.id}`);
+        } finally {
+          setIsProcessing(false);
+        }
+      },
+    });
   };
 
   const handleConfirmWithdrawal = (txItem: any) => {
@@ -1118,6 +1171,14 @@ export default function AdminPage({ onPageChange }: AdminPageProps) {
           adminNote: 'Confirmed by Admin',
           updatedAt: serverTimestamp(),
         });
+        if (txItem.userId) {
+          void notifyWithdrawalOutcome({
+            userId: txItem.userId,
+            amount: Number(txItem.amount || 0),
+            status: 'completed',
+            destination: txItem.payoutDetails?.upiId || txItem.payoutDetails?.bankName,
+          });
+        }
         setWithdrawalActionModal(null);
         setTxActionFeedback({
           type: 'success',
@@ -1169,6 +1230,11 @@ export default function AdminPage({ onPageChange }: AdminPageProps) {
             title: 'Withdrawal Rejected Refund',
             createdAt: serverTimestamp(),
           });
+        });
+        void notifyWithdrawalOutcome({
+          userId: txItem.userId,
+          amount: refundAmount,
+          status: 'rejected',
         });
         setWithdrawalActionModal(null);
         setTxActionFeedback({
@@ -1226,18 +1292,27 @@ export default function AdminPage({ onPageChange }: AdminPageProps) {
   const handleToggleGiftCard = async (card: GiftCard) => {
     try {
       await updateDoc(doc(db, 'giftCards', card.id), { isActive: !card.isActive });
+      showAdminToast('success', `Gift card "${card.code}" ${card.isActive ? 'paused' : 'activated'}.`);
     } catch (e: any) {
-      alert(e?.message || 'Failed to update gift card.');
+      showAdminToast('error', e?.message || 'Failed to update gift card.');
     }
   };
 
-  const handleDeleteGiftCard = async (card: GiftCard) => {
-    if (!confirm(`Delete gift card "${card.code}" permanently?`)) return;
-    try {
-      await deleteDoc(doc(db, 'giftCards', card.id));
-    } catch (e: any) {
-      alert(e?.message || 'Failed to delete gift card.');
-    }
+  const handleDeleteGiftCard = (card: GiftCard) => {
+    setAdminConfirm({
+      title: 'Delete Gift Card?',
+      message: `Delete gift card "${card.code}" permanently?`,
+      confirmLabel: 'Delete Card',
+      danger: true,
+      onConfirm: async () => {
+        try {
+          await deleteDoc(doc(db, 'giftCards', card.id));
+          showAdminToast('success', `Gift card "${card.code}" deleted.`);
+        } catch (e: any) {
+          showAdminToast('error', e?.message || 'Failed to delete gift card.');
+        }
+      },
+    });
   };
 
   // Real-time listeners
@@ -1535,8 +1610,8 @@ export default function AdminPage({ onPageChange }: AdminPageProps) {
         batch.set(
           limitRef,
           {
-            ip: reqItem.ip,
-            ipMasked: reqItem.ipMasked,
+            ip: reqItem.ip || '',
+            ipMasked: reqItem.ipMasked || targetIpId,
             ipDocId: targetIpId,
             extraSlotsApproved: increment(delta),
             isBlocked: false,
@@ -1559,8 +1634,8 @@ export default function AdminPage({ onPageChange }: AdminPageProps) {
         batch.set(
           limitRef,
           {
-            ip: reqItem.ip,
-            ipMasked: reqItem.ipMasked,
+            ip: reqItem.ip || '',
+            ipMasked: reqItem.ipMasked || targetIpId,
             ipDocId: targetIpId,
             allowUnlimited: true,
             isBlocked: false,
@@ -1602,8 +1677,8 @@ export default function AdminPage({ onPageChange }: AdminPageProps) {
         batch.set(
           limitRef,
           {
-            ip: reqItem.ip,
-            ipMasked: reqItem.ipMasked,
+            ip: reqItem.ip || '',
+            ipMasked: reqItem.ipMasked || targetIpId,
             ipDocId: targetIpId,
             isBlocked: true,
             pendingRequest: 'rejected',
@@ -1724,6 +1799,12 @@ export default function AdminPage({ onPageChange }: AdminPageProps) {
           createdAt: serverTimestamp()
         });
       });
+      void notifyAdminWalletUpdate({
+        userId,
+        amount,
+        action: type,
+        walletType: 'deposit',
+      });
     } catch (e: any) {
       console.error('Balance update failed:', e);
       handleFirestoreError(e, OperationType.UPDATE, `users/${userId}`);
@@ -1733,9 +1814,9 @@ export default function AdminPage({ onPageChange }: AdminPageProps) {
   const handleResetPassword = async (email: string) => {
     try {
       await sendPasswordResetEmail(auth, email);
-      alert(`Password reset email sent to ${email}`);
+      showAdminToast('success', `Password reset email sent to ${email}`);
     } catch (e) {
-      alert('Failed to send reset email');
+      showAdminToast('error', 'Failed to send reset email');
       console.error(e);
     }
   };
@@ -1753,7 +1834,11 @@ export default function AdminPage({ onPageChange }: AdminPageProps) {
     try {
       console.log("Deleting matchId:", matchId);
 
+      let refundedByUser = new Map<string, number>();
+      let deletedMatchTitle = `Match #${matchId.slice(0, 6)}`;
+
       await runTransaction(db, async (tx) => {
+        refundedByUser = new Map<string, number>();
         const matchRef = doc(db, "matches", matchId);
         const matchSnap = await tx.get(matchRef);
         
@@ -1763,6 +1848,7 @@ export default function AdminPage({ onPageChange }: AdminPageProps) {
         }
 
         const matchData = matchSnap.data() as Tournament;
+        deletedMatchTitle = matchData.title || `Match ${matchData.displayId || ''}`.trim();
         const players = matchData.players || [];
         const entryFee = Number(matchData.entryFee || 0);
 
@@ -1798,6 +1884,8 @@ export default function AdminPage({ onPageChange }: AdminPageProps) {
               title: `REFUND: ${matchData.displayId || '#000'}`,
               createdAt: serverTimestamp()
             });
+
+            refundedByUser.set(player.userId, (refundedByUser.get(player.userId) || 0) + entryFee);
           }
         } else {
           console.log("Skipping refunds (Match completed/cancelled or no players/fee)");
@@ -1807,8 +1895,17 @@ export default function AdminPage({ onPageChange }: AdminPageProps) {
         tx.delete(matchRef);
       });
 
+      refundedByUser.forEach((refundAmount, uid) => {
+        void notifyMatchCancelled({
+          userId: uid,
+          matchId,
+          matchTitle: deletedMatchTitle,
+          refundAmount,
+        });
+      });
+
       setIsDeleteConfirmOpen({ isOpen: false, matchId: '' });
-      alert('Match deleted successfully and players refunded (if applicable)');
+      showAdminToast('success', 'Match deleted and joined players refunded (if applicable).');
     } catch (e) {
       console.error("Error during match deletion:", e);
       handleFirestoreError(e, OperationType.DELETE, `matches/${matchId}`);
@@ -1845,7 +1942,11 @@ export default function AdminPage({ onPageChange }: AdminPageProps) {
     const matchId = targetMatch.id;
     setIsProcessing(true);
     try {
+      let notifyTargets: { uid: string; refundAmount: number }[] = [];
+      let cancelledTitle = targetMatch.title || `Match ${targetMatch.displayId || ''}`.trim();
+
       await runTransaction(db, async (tx) => {
+        notifyTargets = [];
         const matchRef = doc(db, 'matches', matchId);
         const matchSnap = await tx.get(matchRef);
         if (!matchSnap.exists()) {
@@ -1853,6 +1954,7 @@ export default function AdminPage({ onPageChange }: AdminPageProps) {
         }
 
         const matchData = matchSnap.data() as Tournament;
+        cancelledTitle = matchData.title || cancelledTitle;
         if (matchData.status === 'cancelled') {
           return;
         }
@@ -1905,6 +2007,9 @@ export default function AdminPage({ onPageChange }: AdminPageProps) {
               createdAt: serverTimestamp(),
             });
           }
+          if (item.userExists) {
+            notifyTargets.push({ uid: item.uid, refundAmount });
+          }
           if (item.regExists) {
             tx.update(item.regRef, {
               status: 'cancelled',
@@ -1920,11 +2025,20 @@ export default function AdminPage({ onPageChange }: AdminPageProps) {
         });
       });
 
+      notifyTargets.forEach((target) => {
+        void notifyMatchCancelled({
+          userId: target.uid,
+          matchId,
+          matchTitle: cancelledTitle,
+          refundAmount: target.refundAmount,
+        });
+      });
+
       setIsCancelConfirmOpen({ isOpen: false, match: null });
-      alert('Match cancelled and all joined players refunded.');
+      showAdminToast('success', 'Match cancelled and all joined players refunded.');
     } catch (err: any) {
       console.error('Error cancelling match:', err);
-      alert(err?.message || 'Failed to cancel match.');
+      showAdminToast('error', err?.message || 'Failed to cancel match.');
     } finally {
       setIsProcessing(false);
     }
@@ -1950,7 +2064,7 @@ export default function AdminPage({ onPageChange }: AdminPageProps) {
     console.log("Navigating to duplicate match:", m.id);
     if (!m.id) {
        console.error("Duplicate failed: Match object or ID missing");
-       alert("Cannot duplicate: Match data missing");
+       showAdminToast('error', 'Cannot duplicate: Match data missing.');
        return;
     }
     onPageChange(Page.ADMIN_CREATE_MATCH, m.id);
@@ -1966,7 +2080,10 @@ export default function AdminPage({ onPageChange }: AdminPageProps) {
     setIsProcessing(true);
 
     try {
+      let userResultsMap = new Map<string, { won: number; kills: number }>();
+
       await runTransaction(db, async (tx) => {
+        userResultsMap = new Map<string, { won: number; kills: number }>();
         const matchId = selectedMatchResults.id!;
         const players = selectedMatchResults.players || [];
         
@@ -2029,9 +2146,18 @@ export default function AdminPage({ onPageChange }: AdminPageProps) {
             }
             
             // Add kills if applicable
+            const slotKills = selectedMatchResults.prizeType === 'perKill'
+              ? (playerResults[`${player.userId}_${player.slot}`] || 0)
+              : 0;
             if (selectedMatchResults.prizeType === 'perKill') {
-               updates['stats.totalKills'] = increment(playerResults[`${player.userId}_${player.slot}`] || 0);
+               updates['stats.totalKills'] = increment(slotKills);
             }
+
+            const prev = userResultsMap.get(userId) || { won: 0, kills: 0 };
+            userResultsMap.set(userId, {
+              won: prev.won + winningAmount,
+              kills: prev.kills + slotKills,
+            });
 
             tx.update(userRef, updates);
           }
@@ -2062,10 +2188,10 @@ export default function AdminPage({ onPageChange }: AdminPageProps) {
           }
 
           return {
-            userId: player.userId,
-            slot: player.slot,
-            username: player.username,
-            ign: player.ign,
+            userId: player.userId || '',
+            slot: Number(player.slot || 0),
+            username: player.username || 'Player',
+            ign: player.ign || '',
             rankOrKills: score,
             positionRank: playerPositionResults[playerKey] || null,
             winningAmount,
@@ -2077,8 +2203,8 @@ export default function AdminPage({ onPageChange }: AdminPageProps) {
         const resultsRef = doc(db, 'matchResults', matchId);
         tx.set(resultsRef, {
           matchId,
-          matchTitle: selectedMatchResults.title,
-          section: selectedMatchResults.section,
+          matchTitle: selectedMatchResults.title || `Match #${selectedMatchResults.matchNumber || ''}`,
+          section: selectedMatchResults.section || 'Battle Royale',
           prizeType: selectedMatchResults.prizeType || null,
           results: resultsArray,
           createdAt: serverTimestamp()
@@ -2087,8 +2213,18 @@ export default function AdminPage({ onPageChange }: AdminPageProps) {
         tx.update(matchRef, { status: 'completed' });
       });
 
+      userResultsMap.forEach((summary, uid) => {
+        void notifyMatchResult({
+          userId: uid,
+          matchId: selectedMatchResults.id!,
+          matchTitle: selectedMatchResults.title,
+          winningAmount: summary.won,
+          totalKills: summary.kills,
+        });
+      });
+
       setIsResultModalOpen(false);
-      alert('Results declared successfully!');
+      showAdminToast('success', 'Results declared and prizes credited successfully!');
     } catch (e) {
       console.error("Error during result submission:", e);
       handleFirestoreError(e, OperationType.UPDATE, `matches/${selectedMatchResults.id}`);
@@ -2188,7 +2324,7 @@ export default function AdminPage({ onPageChange }: AdminPageProps) {
         : ruleList.map(r => r.trim()).filter(r => r.length > 0);
 
       if (finalRules.length === 0) {
-        alert('Please provide at least one rule item.');
+        showAdminToast('error', 'Please provide at least one rule item.');
         setIsProcessing(false);
         return;
       }
@@ -2204,7 +2340,7 @@ export default function AdminPage({ onPageChange }: AdminPageProps) {
 
       setRuleList(finalRules);
       setRuleText(finalRules.join('\n'));
-      alert(`Rules for "${activeSectionTitle}" saved successfully!`);
+      showAdminToast('success', `Rules for "${activeSectionTitle}" saved successfully!`);
     } catch (e) {
       console.error("Error saving rules:", e);
       handleFirestoreError(e, OperationType.UPDATE, `gameRules/${activeRuleTab}`);
@@ -2246,22 +2382,28 @@ export default function AdminPage({ onPageChange }: AdminPageProps) {
   const handleApplyPresetTemplate = (presetKey: string) => {
     if (RULE_PRESETS[presetKey]) {
       const preset = RULE_PRESETS[presetKey];
-      if (confirm(`Load "${preset.title}" rules into the current section editor?`)) {
-        setRuleList([...preset.rules]);
-        setRuleText(preset.rules.join('\n'));
-      }
+      setAdminConfirm({
+        title: 'Load Rules Preset?',
+        message: `Load "${preset.title}" rules into the current section editor?`,
+        confirmLabel: 'Load Preset',
+        onConfirm: () => {
+          setRuleList([...preset.rules]);
+          setRuleText(preset.rules.join('\n'));
+          showAdminToast('success', `Loaded "${preset.title}" rules into editor.`);
+        },
+      });
     }
   };
 
   // Create new section rules document
   const handleAddNewSectionSubmit = async () => {
     if (!newSectionForm.title.trim()) {
-      alert('Please enter a section title / name');
+      showAdminToast('error', 'Please enter a section title / name.');
       return;
     }
     const cleanId = newSectionForm.title.toLowerCase().trim().replace(/[^a-z0-9]+/g, '_');
     if (!cleanId) {
-      alert('Invalid section title');
+      showAdminToast('error', 'Invalid section title.');
       return;
     }
 
@@ -2279,14 +2421,15 @@ export default function AdminPage({ onPageChange }: AdminPageProps) {
         updatedAt: serverTimestamp()
       }, { merge: true });
 
+      const createdTitle = newSectionForm.title.trim();
       setActiveRuleTab(cleanId);
-      setActiveSectionTitle(newSectionForm.title.trim());
-      setActiveSectionCategory(newSectionForm.category.trim() || newSectionForm.title.trim());
+      setActiveSectionTitle(createdTitle);
+      setActiveSectionCategory(newSectionForm.category.trim() || createdTitle);
       setRuleList(initialRules);
       setRuleText(initialRules.join('\n'));
       setIsAddSectionModalOpen(false);
       setNewSectionForm({ title: '', category: '', template: 'battle_royale' });
-      alert(`Section rules for "${newSectionForm.title}" created successfully!`);
+      showAdminToast('success', `Section rules for "${createdTitle}" created!`);
     } catch (err) {
       console.error('Failed to create new rule section:', err);
     } finally {
@@ -2295,23 +2438,30 @@ export default function AdminPage({ onPageChange }: AdminPageProps) {
   };
 
   // Delete custom section rules
-  const handleDeleteCustomSectionRules = async (secId: string, secTitle: string) => {
+  const handleDeleteCustomSectionRules = (secId: string, secTitle: string) => {
     if (['fair_play', 'battle_royale', 'clash_squad', 'lone_wolf'].includes(secId)) {
-      alert('Default game mode & fair play sections cannot be deleted. You can edit their rules instead.');
+      showAdminToast('error', 'Default game mode & fair play sections cannot be deleted.');
       return;
     }
-    if (!confirm(`Are you sure you want to delete rules for section "${secTitle}"?`)) return;
-
-    setIsProcessing(true);
-    try {
-      await deleteDoc(doc(db, 'gameRules', secId));
-      setActiveRuleTab('battle_royale');
-      alert(`Rules for section "${secTitle}" removed.`);
-    } catch (err) {
-      console.error('Failed to delete section rules:', err);
-    } finally {
-      setIsProcessing(false);
-    }
+    setAdminConfirm({
+      title: 'Delete Section Rules?',
+      message: `Are you sure you want to delete rules for section "${secTitle}"?`,
+      confirmLabel: 'Delete Rules',
+      danger: true,
+      onConfirm: async () => {
+        setIsProcessing(true);
+        try {
+          await deleteDoc(doc(db, 'gameRules', secId));
+          setActiveRuleTab('battle_royale');
+          showAdminToast('success', `Rules for section "${secTitle}" removed.`);
+        } catch (err) {
+          console.error('Failed to delete section rules:', err);
+          showAdminToast('error', 'Failed to delete section rules.');
+        } finally {
+          setIsProcessing(false);
+        }
+      },
+    });
   };
 
   // Room ID & Password Modal Handlers
@@ -2351,18 +2501,11 @@ export default function AdminPage({ onPageChange }: AdminPageProps) {
       // Auto push notification strictly to users who joined this match
       if (declareRoomForm.sendNotificationOnRoomDeclare && (cleanRoomId || cleanPass)) {
         try {
-          await addDoc(collection(db, 'notifications'), {
-            title: `🔑 Room ID & Pass Ready: ${selectedDeclareRoomMatch.title}`,
-            message: `Room ID: ${cleanRoomId || 'Check App'} | Password: ${cleanPass || 'No Password'}. Join immediately in Free Fire!`,
-            type: 'room_creds',
-            audience: 'match',
-            targetMatchId: selectedDeclareRoomMatch.id,
-            targetMatchTitle: selectedDeclareRoomMatch.title,
-            actionPage: Page.MATCH_DETAILS,
-            actionText: 'View Credentials',
-            createdAt: serverTimestamp(),
-            createdAtMs: Date.now(),
-            readBy: []
+          await notifyRoomCredentials({
+            matchId: selectedDeclareRoomMatch.id,
+            matchTitle: selectedDeclareRoomMatch.title,
+            roomId: cleanRoomId,
+            roomPassword: cleanPass,
           });
         } catch (notifErr) {
           console.warn('Could not auto push notification:', notifErr);
@@ -2371,7 +2514,7 @@ export default function AdminPage({ onPageChange }: AdminPageProps) {
 
       setIsDeclareRoomModalOpen(false);
       setSelectedDeclareRoomMatch(null);
-      alert('Room ID & Password declared successfully! Players can now view credentials in their match dashboard.');
+      showAdminToast('success', 'Room ID & Password declared & joined players notified!');
     } catch (err: any) {
       console.error('Failed to declare room:', err);
       handleFirestoreError(err, OperationType.UPDATE, `matches/${selectedDeclareRoomMatch.id}`);
@@ -2380,26 +2523,34 @@ export default function AdminPage({ onPageChange }: AdminPageProps) {
     }
   };
 
-  const handleClearRoomCredentials = async (matchId: string) => {
-    if (!confirm('Are you sure you want to clear the Room ID & Password for this match?')) return;
-    setIsProcessing(true);
-    try {
-      await updateDoc(doc(db, 'matches', matchId), {
-        roomId: '',
-        roomPassword: '',
-        roomNotes: '',
-        updatedAt: serverTimestamp()
-      });
-      if (isDeclareRoomModalOpen) {
-        setIsDeclareRoomModalOpen(false);
-        setSelectedDeclareRoomMatch(null);
-      }
-      alert('Room credentials cleared successfully.');
-    } catch (err) {
-      console.error('Failed to clear room:', err);
-    } finally {
-      setIsProcessing(false);
-    }
+  const handleClearRoomCredentials = (matchId: string) => {
+    setAdminConfirm({
+      title: 'Clear Room Credentials?',
+      message: 'Are you sure you want to clear the Room ID & Password for this match?',
+      confirmLabel: 'Clear Credentials',
+      danger: true,
+      onConfirm: async () => {
+        setIsProcessing(true);
+        try {
+          await updateDoc(doc(db, 'matches', matchId), {
+            roomId: '',
+            roomPassword: '',
+            roomNotes: '',
+            updatedAt: serverTimestamp()
+          });
+          if (isDeclareRoomModalOpen) {
+            setIsDeclareRoomModalOpen(false);
+            setSelectedDeclareRoomMatch(null);
+          }
+          showAdminToast('success', 'Room credentials cleared.');
+        } catch (err) {
+          console.error('Failed to clear room:', err);
+          showAdminToast('error', 'Failed to clear room credentials.');
+        } finally {
+          setIsProcessing(false);
+        }
+      },
+    });
   };
 
   const handleCopyCredential = (text: string, key: string) => {
@@ -2418,7 +2569,7 @@ export default function AdminPage({ onPageChange }: AdminPageProps) {
     setIsProcessing(true);
     try {
       await setDoc(doc(db, 'appSettings', 'referral_support'), data, { merge: true });
-      alert('Settings updated successfully!');
+      showAdminToast('success', 'Settings updated successfully!');
     } catch (e) {
       handleFirestoreError(e, OperationType.UPDATE, 'appSettings/referral_support');
     } finally {
@@ -2477,43 +2628,55 @@ export default function AdminPage({ onPageChange }: AdminPageProps) {
         updatedAt: serverTimestamp()
       });
     } catch (e: any) {
-      alert(e?.message || 'Failed to update banner status.');
+      showAdminToast('error', e?.message || 'Failed to update banner status.');
     }
   };
 
-  const handleDeleteBanner = async (id: string) => {
-    if (!confirm('Are you sure you want to permanently delete this banner? This action cannot be undone.')) return;
-    
-    setDeletingBannerId(id);
-    console.log("Deleting banner:", id);
-    
-    try {
-      await deleteDoc(doc(db, 'banners', id));
-    } catch (e) {
-      console.error("Error deleting banner:", e);
-      alert('Upload failed, try again');
-      handleFirestoreError(e, OperationType.DELETE, `banners/${id}`);
-    } finally {
-      setDeletingBannerId(null);
-    }
+  const handleDeleteBanner = (id: string) => {
+    setAdminConfirm({
+      title: 'Delete Banner?',
+      message: 'Are you sure you want to permanently delete this banner? This action cannot be undone.',
+      confirmLabel: 'Delete Banner',
+      danger: true,
+      onConfirm: async () => {
+        setDeletingBannerId(id);
+        try {
+          await deleteDoc(doc(db, 'banners', id));
+          showAdminToast('success', 'Promotion banner deleted.');
+        } catch (e) {
+          console.error("Error deleting banner:", e);
+          showAdminToast('error', 'Failed to delete banner. Try again.');
+          handleFirestoreError(e, OperationType.DELETE, `banners/${id}`);
+        } finally {
+          setDeletingBannerId(null);
+        }
+      },
+    });
   };
 
-  const handleDeleteAllBanners = async () => {
+  const handleDeleteAllBanners = () => {
     if (banners.length === 0) return;
-    if (!confirm(`Remove all ${banners.length} promotion banner(s)? No default banners will be shown until you add a new one.`)) return;
-    setIsProcessing(true);
-    try {
-      const batch = writeBatch(db);
-      banners.forEach((b) => {
-        if (b.id) batch.delete(doc(db, 'banners', b.id));
-      });
-      await batch.commit();
-      alert('All promotion banners removed.');
-    } catch (e) {
-      handleFirestoreError(e, OperationType.DELETE, 'banners');
-    } finally {
-      setIsProcessing(false);
-    }
+    setAdminConfirm({
+      title: 'Remove All Banners?',
+      message: `Remove all ${banners.length} promotion banner(s)? No default banners will be shown until you add a new one.`,
+      confirmLabel: 'Remove All',
+      danger: true,
+      onConfirm: async () => {
+        setIsProcessing(true);
+        try {
+          const batch = writeBatch(db);
+          banners.forEach((b) => {
+            if (b.id) batch.delete(doc(db, 'banners', b.id));
+          });
+          await batch.commit();
+          showAdminToast('success', 'All promotion banners removed.');
+        } catch (e) {
+          handleFirestoreError(e, OperationType.DELETE, 'banners');
+        } finally {
+          setIsProcessing(false);
+        }
+      },
+    });
   };
 
   const handleToggleGateway = async (gatewayId: string, currentStatus: boolean) => {
@@ -3553,28 +3716,21 @@ export default function AdminPage({ onPageChange }: AdminPageProps) {
                                     rPass !== (m.roomPassword || '').trim();
                                   if ((rId || rPass) && credsChanged) {
                                     try {
-                                      await addDoc(collection(db, 'notifications'), {
-                                        title: `🔑 Room ID & Pass Ready: ${m.title}`,
-                                        message: `Room ID: ${rId || 'Check App'} | Password: ${rPass || 'No Password'}. Join immediately!`,
-                                        type: 'room_creds',
-                                        audience: 'match',
-                                        targetMatchId: m.id,
-                                        targetMatchTitle: m.title,
-                                        actionPage: Page.MATCH_DETAILS,
-                                        actionText: 'View Credentials',
-                                        createdAt: serverTimestamp(),
-                                        createdAtMs: Date.now(),
-                                        readBy: []
+                                      await notifyRoomCredentials({
+                                        matchId: m.id,
+                                        matchTitle: m.title,
+                                        roomId: rId,
+                                        roomPassword: rPass,
                                       });
                                     } catch (notifErr) {
                                       console.warn('Could not push inline room notification:', notifErr);
                                     }
                                   }
 
-                                  alert('Room credentials updated & joined players notified!');
+                                  showAdminToast('success', 'Room credentials updated & joined players notified!');
                                 } catch (err: any) {
                                   console.error('Quick room save error:', err);
-                                  alert(err?.message || 'Failed to update room credentials.');
+                                  showAdminToast('error', err?.message || 'Failed to update room credentials.');
                                 }
                               }}
                               className="p-2.5 bg-neutral-800 hover:bg-neutral-700 text-white rounded-xl border border-neutral-700 active:scale-95 transition-all"
@@ -5733,12 +5889,6 @@ export default function AdminPage({ onPageChange }: AdminPageProps) {
             </motion.div>
           )}
 
-          {activeTab === AdminTab.APK_BUILDER && (
-            <div>
-              <AdminApkBuilderTab />
-            </div>
-          )}
-
           {activeTab === AdminTab.IP_SECURITY && (
             <div className="space-y-5">
               {/* Global IP Guard Policy */}
@@ -6001,6 +6151,10 @@ export default function AdminPage({ onPageChange }: AdminPageProps) {
                 )}
               </div>
             </div>
+          )}
+
+          {activeTab === AdminTab.WEBAPP_BUILDER && (
+            <AdminWebAppBuilderTab />
           )}
         </AdminSectionErrorBoundary>
       </div>
@@ -7161,6 +7315,84 @@ export default function AdminPage({ onPageChange }: AdminPageProps) {
                 >
                   {isProcessing ? <Loader2 size={16} className="animate-spin" /> : <Save size={16} />}
                   {editingGameId ? 'Update Game & Image' : 'Create Game'}
+                </button>
+              </div>
+            </motion.div>
+          </div>
+        )}
+      </AnimatePresence>
+
+      {/* Non-blocking Admin Floating Toast Banner */}
+      <AnimatePresence>
+        {adminToast && (
+          <div className="fixed top-4 left-0 right-0 z-[95] px-4 pointer-events-none flex justify-center">
+            <motion.div
+              initial={{ opacity: 0, y: -16 }}
+              animate={{ opacity: 1, y: 0 }}
+              exit={{ opacity: 0, y: -16 }}
+              className={`max-w-md w-full p-3.5 rounded-2xl border backdrop-blur-xl shadow-2xl pointer-events-auto flex items-center justify-between gap-3 text-xs font-bold ${
+                adminToast.type === 'success'
+                  ? 'bg-emerald-950/95 border-emerald-500/40 text-emerald-200'
+                  : 'bg-red-950/95 border-red-500/40 text-red-200'
+              }`}
+            >
+              <div className="flex items-center gap-2 min-w-0">
+                {adminToast.type === 'success' ? (
+                  <CheckCircle2 size={16} className="text-emerald-400 shrink-0" />
+                ) : (
+                  <AlertCircle size={16} className="text-red-400 shrink-0" />
+                )}
+                <span className="leading-snug">{adminToast.text}</span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setAdminToast(null)}
+                className="text-white/60 hover:text-white px-1.5 text-base leading-none shrink-0"
+                aria-label="Dismiss"
+              >
+                &times;
+              </button>
+            </motion.div>
+          </div>
+        )}
+      </AnimatePresence>
+
+      {/* Non-blocking Admin Confirmation Dialog */}
+      <AnimatePresence>
+        {adminConfirm && (
+          <div className="fixed inset-0 bg-black/80 backdrop-blur-sm z-[90] flex items-center justify-center p-5">
+            <motion.div
+              initial={{ scale: 0.94, opacity: 0 }}
+              animate={{ scale: 1, opacity: 1 }}
+              exit={{ scale: 0.94, opacity: 0 }}
+              className="w-full max-w-xs bg-neutral-900 rounded-3xl p-6 border border-neutral-800 shadow-2xl text-center space-y-4"
+            >
+              <h3 className="text-base font-black uppercase tracking-tight text-white">
+                {adminConfirm.title}
+              </h3>
+              <p className="text-xs text-neutral-300 leading-relaxed">{adminConfirm.message}</p>
+              <div className="grid grid-cols-2 gap-2.5 pt-1">
+                <button
+                  type="button"
+                  onClick={() => setAdminConfirm(null)}
+                  disabled={isProcessing}
+                  className="py-3 bg-neutral-800 hover:bg-neutral-700 text-neutral-200 rounded-xl text-xs font-bold"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  onClick={async () => {
+                    const cb = adminConfirm.onConfirm;
+                    setAdminConfirm(null);
+                    await cb();
+                  }}
+                  disabled={isProcessing}
+                  className={`py-3 rounded-xl text-xs font-black uppercase tracking-wider text-white ${
+                    adminConfirm.danger ? 'bg-red-600 hover:bg-red-500' : 'bg-purple-600 hover:bg-purple-500'
+                  }`}
+                >
+                  {adminConfirm.confirmLabel || 'Confirm'}
                 </button>
               </div>
             </motion.div>

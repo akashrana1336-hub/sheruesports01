@@ -26,6 +26,7 @@ import {
 import AppCurrencyBadge from '../components/AppCurrencyBadge';
 import { formatBalanceNumber } from '../utils/formatBalance';
 import { useBranding } from '../context/BrandingContext';
+import { notifyGiftCardRedeemed } from '../utils/notificationService';
 
 interface GiftCardPageProps {
   user: User;
@@ -168,6 +169,13 @@ export default function GiftCardPage({ user, onPageChange }: GiftCardPageProps) 
         });
 
         return { rewardAmount, walletType };
+      });
+
+      void notifyGiftCardRedeemed({
+        userId: uid,
+        code: cleanCode,
+        amount: claimResult.rewardAmount,
+        walletType: claimResult.walletType,
       });
 
       setGiftCodeInput('');

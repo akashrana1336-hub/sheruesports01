@@ -153,21 +153,6 @@ export interface User {
   createdAt?: any;
 }
 
-export type WebViewEngineMode = 'chromium_hardware' | 'compatibility_software' | 'custom_tabs_hybrid';
-
-export interface ApkPermissionsConfig {
-  notifications: boolean;
-  camera: boolean;
-  microphone: boolean;
-  storageMedia: boolean;
-  location: boolean;
-  contacts: boolean;
-  installPackages: boolean;
-  networkState: boolean;
-  vibrate: boolean;
-  wakeLock: boolean;
-}
-
 export interface SecurityIpSettings {
   enabled: boolean;
   maxAccountsPerIp: number;
@@ -230,7 +215,18 @@ export interface PaymentGateway {
   updatedAt?: any;
 }
 
-export type NotificationType = 'tournament' | 'room_creds' | 'offer' | 'alert' | 'fairplay' | 'wallet';
+export type NotificationType =
+  | 'tournament'
+  | 'room_creds'
+  | 'offer'
+  | 'alert'
+  | 'fairplay'
+  | 'wallet'
+  | 'deposit'
+  | 'withdrawal'
+  | 'win'
+  | 'refund'
+  | 'reward';
 export type NotificationAudience = 'all' | 'match' | 'user';
 
 export interface AppNotification {
@@ -239,6 +235,7 @@ export interface AppNotification {
   message: string;
   type: NotificationType;
   audience: NotificationAudience;
+  amount?: number;
   targetMatchId?: string;
   targetMatchTitle?: string;
   targetUserId?: string;
