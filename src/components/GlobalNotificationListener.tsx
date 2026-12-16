@@ -93,6 +93,14 @@ export default function GlobalNotificationListener({
     }
     if (dismissed) return;
 
+    try {
+      if (localStorage.getItem('sheru_device_perms_prompted_v1') !== '1') {
+        return;
+      }
+    } catch {
+      // ignore storage errors
+    }
+
     if (getMobileNotificationPermissionStatus() === 'default') {
       const timer = setTimeout(() => {
         setShowPermissionBanner(true);

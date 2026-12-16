@@ -44,7 +44,12 @@ export interface WebAppConfig {
   iconUrl: string;
   maskableIconUrl: string;
   enableNotifications: boolean;
+  enableSound: boolean;
+  enableMicrophone: boolean;
+  enableCamera: boolean;
+  enableStorage: boolean;
   enableLocation: boolean;
+  promptPermissionsOnLaunch: boolean;
   enableSiteSettingsShortcut: boolean;
   splashFadeMs: number;
   signingMode: "auto" | "reuse" | "unsigned";
@@ -105,17 +110,22 @@ export function getDefaultWebAppConfig(): WebAppConfig {
     versionName: "1.0.0",
     versionCode: 1,
     appUrl: "https://ais-pre-jl63n2waao2hfppbmjfwbh-116873627754.asia-southeast1.run.app",
-    engine: "twa_customtabs",
-    display: "standalone",
+    engine: "webview",
+    display: "fullscreen",
     orientation: "portrait",
     themeColor: "#07080d",
     backgroundColor: "#07080d",
     iconUrl: "/app-icon-512.png",
     maskableIconUrl: "/app-icon-maskable.png",
     enableNotifications: true,
+    enableSound: true,
+    enableMicrophone: true,
+    enableCamera: false,
+    enableStorage: true,
     enableLocation: false,
-    enableSiteSettingsShortcut: true,
-    splashFadeMs: 300,
+    promptPermissionsOnLaunch: true,
+    enableSiteSettingsShortcut: false,
+    splashFadeMs: 250,
     signingMode: "auto",
     publishToUsers: true,
     sha256Fingerprint: "",
@@ -388,8 +398,8 @@ export function validateAndSanitizeWebAppInput(
     return { ok: false, error: "Theme Color and Splash Background Color must be valid 6-digit hex codes (e.g. #07080d)." };
   }
 
-  const engine: WebAppEngine = input?.engine === "webview" ? "webview" : "twa_customtabs";
-  const display: WebAppDisplay = input?.display === "fullscreen" ? "fullscreen" : "standalone";
+  const engine: WebAppEngine = input?.engine === "twa_customtabs" ? "twa_customtabs" : input?.engine === "webview" ? "webview" : (existing.engine || "webview");
+  const display: WebAppDisplay = input?.display === "standalone" ? "standalone" : input?.display === "fullscreen" ? "fullscreen" : (existing.display || "fullscreen");
   const orientation: WebAppOrientation = input?.orientation === "default" ? "default" : "portrait";
 
   const iconUrl = String(input?.iconUrl ?? existing.iconUrl).trim() || "/app-icon-512.png";
@@ -401,7 +411,7 @@ export function validateAndSanitizeWebAppInput(
   const splashFadeMsRaw = Number(input?.splashFadeMs ?? existing.splashFadeMs);
   const splashFadeMs = Number.isFinite(splashFadeMsRaw)
     ? Math.max(0, Math.min(3000, Math.round(splashFadeMsRaw)))
-    : 300;
+    : 250;
 
   let signingMode: WebAppConfig["signingMode"] = "auto";
   if (input?.signingMode === "reuse" || input?.signingMode === "unsigned" || input?.signingMode === "auto") {
@@ -446,7 +456,15 @@ export function validateAndSanitizeWebAppInput(
     iconUrl,
     maskableIconUrl,
     enableNotifications: input?.enableNotifications !== undefined ? Boolean(input.enableNotifications) : existing.enableNotifications,
+    enableSound: input?.enableSound !== undefined ? Boolean(input.enableSound) : existing.enableSound,
+    enableMicrophone: input?.enableMicrophone !== undefined ? Boolean(input.enableMicrophone) : existing.enableMicrophone,
+    enableCamera: input?.enableCamera !== undefined ? Boolean(input.enableCamera) : existing.enableCamera,
+    enableStorage: input?.enableStorage !== undefined ? Boolean(input.enableStorage) : existing.enableStorage,
     enableLocation: input?.enableLocation !== undefined ? Boolean(input.enableLocation) : existing.enableLocation,
+    promptPermissionsOnLaunch:
+      input?.promptPermissionsOnLaunch !== undefined
+        ? Boolean(input.promptPermissionsOnLaunch)
+        : existing.promptPermissionsOnLaunch,
     enableSiteSettingsShortcut:
       input?.enableSiteSettingsShortcut !== undefined
         ? Boolean(input.enableSiteSettingsShortcut)
@@ -469,7 +487,7 @@ export function buildDynamicManifestJson(cfg: WebAppConfig) {
     name: cfg.appName,
     short_name: cfg.shortName,
     description: cfg.description,
-    start_url: "/",
+    start_url: "/?source=apk&app_mode=1",
     scope: "/",
     display: cfg.display,
     prefer_related_applications: false,
@@ -616,7 +634,10 @@ export async function startCloudApkBuild(cfg: WebAppConfig): Promise<{ ok: true;
 
   const parsedAppUrl = new URL(cfg.appUrl);
   const origin = `${parsedAppUrl.protocol}//${parsedAppUrl.host}`;
-  const startPath = parsedAppUrl.pathname && parsedAppUrl.pathname !== "" ? parsedAppUrl.pathname : "/";
+  const basePath = parsedAppUrl.pathname && parsedAppUrl.pathname !== "" ? parsedAppUrl.pathname : "/";
+  const apkStartPath = basePath.includes("?")
+    ? `${basePath}&source=apk&app_mode=1`
+    : `${basePath}?source=apk&app_mode=1`;
 
   let cloudSigningMode: "new" | "mine" | "none" = "new";
   let signingBlock: any = {
@@ -660,7 +681,7 @@ export async function startCloudApkBuild(cfg: WebAppConfig): Promise<{ ok: true;
     enableSiteSettingsShortcut: cfg.enableSiteSettingsShortcut,
     enableNotifications: cfg.enableNotifications,
     includeSourceCode: false,
-    fallbackType: cfg.engine === "webview" ? "webview" : "customtabs",
+    fallbackType: cfg.engine === "twa_customtabs" ? "customtabs" : "webview",
     features: {
       locationDelegation: {
         enabled: cfg.enableLocation,
@@ -680,12 +701,12 @@ export async function startCloudApkBuild(cfg: WebAppConfig): Promise<{ ok: true;
     navigationDividerColorDark: cfg.themeColor,
     orientation: cfg.orientation,
     packageId: cfg.packageId,
-    pwaUrl: `${origin}${startPath}`,
+    pwaUrl: `${origin}${apkStartPath}`,
     shortcuts: [],
     signingMode: cloudSigningMode,
     signing: signingBlock,
     splashScreenFadeOutDuration: cfg.splashFadeMs,
-    startUrl: startPath,
+    startUrl: apkStartPath,
     themeColor: cfg.themeColor,
     themeColorDark: cfg.themeColor,
     webManifestUrl: preflight.manifestUrl,
@@ -710,12 +731,25 @@ export async function startCloudApkBuild(cfg: WebAppConfig): Promise<{ ok: true;
     const buildId = `apk_${Date.now()}_${crypto.randomBytes(4).toString("hex")}`;
     cloudAccessTokens.set(buildId, accessToken);
 
+    const enabledPerms = [
+      cfg.enableNotifications && "Notifications",
+      cfg.enableSound && "Sound/Audio",
+      cfg.enableMicrophone && "Microphone",
+      cfg.enableCamera && "Camera",
+      cfg.enableStorage && "Media/Storage",
+      cfg.enableLocation && "Location",
+    ].filter(Boolean) as string[];
+
     const job: ApkBuildJobState = {
       buildId,
       cloudJobId,
       status: "enqueued",
       progress: 12,
-      logs: [`Preflight passed for ${origin}`, `Queued Android APK build (${cfg.packageId} v${cfg.versionName})...`],
+      logs: [
+        `Preflight passed for ${origin}`,
+        `Queued Direct Android APK (${cfg.packageId} v${cfg.versionName}, ${cfg.engine === "webview" ? "Fullscreen Native WebView" : "TWA"})`,
+        `Permissions active: ${enabledPerms.length > 0 ? enabledPerms.join(", ") : "Standard Internet"}`,
+      ],
       startedAt: Date.now(),
       configSnapshot: cfg,
     };

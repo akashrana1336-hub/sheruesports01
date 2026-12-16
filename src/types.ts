@@ -162,8 +162,12 @@ export interface Transaction {
 
 export interface User {
   id?: string;
+  firstName?: string;
+  lastName?: string;
+  fullName?: string;
   username: string;
   email: string;
+  countryCode?: string;
   phone: string;
   photoURL?: string;
   referralCode?: string;

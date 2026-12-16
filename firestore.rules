@@ -330,6 +330,7 @@ service cloud.firestore {
     // Registrations: Player entries into matches
     match /registrations/{registrationId} {
       allow get: if isSignedIn() && isValidId(registrationId) && (
+        resource == null ||
         resource.data.userId == request.auth.uid ||
         isAdmin() ||
         hasStaffPerm('manageMatches') ||
@@ -357,6 +358,7 @@ service cloud.firestore {
     // Transactions: Financial audit trail (Withdrawals & ZapUPI pending deposits validated cleanly)
     match /transactions/{transactionId} {
       allow get: if isSignedIn() && isValidId(transactionId) && (
+        resource == null ||
         resource.data.userId == request.auth.uid ||
         isAdmin() ||
         hasStaffPerm('manageWithdrawals')
@@ -417,9 +419,9 @@ service cloud.firestore {
       allow delete: if false;
     }
 
-    // App Settings: Public webapp_config for /download website; signed-in read for others; Admin-only write
+    // App Settings: Public webapp_config & auth_showcase for /download, Boot Splash, and /login; signed-in read for others; Admin-only write
     match /appSettings/{settingId} {
-      allow get: if isValidId(settingId) && (isSignedIn() || settingId == 'webapp_config');
+      allow get: if isValidId(settingId) && (isSignedIn() || settingId == 'webapp_config' || settingId == 'auth_showcase');
       allow list: if isSignedIn();
       allow write: if isAdmin() && isValidId(settingId);
     }
@@ -440,7 +442,10 @@ service cloud.firestore {
 
     // Payment Settings: Gateway configurations (Admin-only write/full read; active gateway public-safe read)
     match /paymentSettings/{gatewayId} {
-      allow get: if (isAdmin() || (isSignedIn() && resource.data.isActive == true)) && isValidId(gatewayId);
+      allow get: if isValidId(gatewayId) && (
+        isAdmin() ||
+        (isSignedIn() && (resource == null || resource.data.isActive == true))
+      );
       allow list: if isAdmin() || (isSignedIn() && resource.data.isActive == true);
       allow create: if isAdmin() && isValidId(gatewayId) && isValidPaymentGateway(request.resource.data);
       allow update: if isAdmin() && isValidId(gatewayId) && (
@@ -456,6 +461,7 @@ service cloud.firestore {
         isAdmin() ||
         hasStaffPerm('manageNotifications') ||
         hasStaffPerm('manageMatches') ||
+        resource == null ||
         resource.data.audience == 'all' ||
         resource.data.audience == 'match' ||
         resource.data.targetUserId == request.auth.uid

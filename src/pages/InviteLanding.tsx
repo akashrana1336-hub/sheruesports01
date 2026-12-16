@@ -174,13 +174,17 @@ export default function InviteLanding({ isLoggedIn }: InviteLandingProps) {
         typeof data.hostedApkUrl === 'string' ? data.hostedApkUrl.trim() : '';
       const buildApkUrl =
         typeof lastBuild.apkDownloadUrl === 'string' ? lastBuild.apkDownloadUrl.trim() : '';
-      const resolvedUrl = hostedApkUrl || (buildApkUrl.startsWith('https://') ? buildApkUrl : '');
+      const resolvedUrl =
+        hostedApkUrl ||
+        (buildApkUrl.startsWith('https://') || buildApkUrl.startsWith('/api/webapp/download/')
+          ? buildApkUrl
+          : '');
 
       mergeReleaseData({
         hasApk: Boolean(resolvedUrl),
         apkDownloadUrl: resolvedUrl,
         apkFileName: lastBuild.apkFileName || `${data.appName || brandAppName}.apk`,
-        versionName: lastBuild.versionName || data.versionName || '1.0.0',
+        versionName: lastBuild.appVersion || lastBuild.versionName || data.versionName || '1.0.0',
         versionCode: Number(lastBuild.versionCode || data.versionCode || 1),
         packageId: data.packageId || 'com.sheruesports.app',
         apkSizeBytes: Number(lastBuild.apkSizeBytes || 0),

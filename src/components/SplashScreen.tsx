@@ -10,7 +10,7 @@ interface SplashScreenProps {
 }
 
 export default function SplashScreen({ isReady, onFinish }: SplashScreenProps) {
-  const { appName, logoUrl } = useBranding();
+  const { appName, logoUrl, authShowcase } = useBranding();
   const [minTimeElapsed, setMinTimeElapsed] = useState(false);
   const onFinishRef = useRef(onFinish);
   const finishedRef = useRef(false);
@@ -26,6 +26,10 @@ export default function SplashScreen({ isReady, onFinish }: SplashScreenProps) {
   };
 
   useEffect(() => {
+    if (authShowcase.bootSplashEnabled === false) {
+      triggerFinish();
+      return;
+    }
     const timer = setTimeout(() => {
       setMinTimeElapsed(true);
     }, 450);
@@ -36,13 +40,21 @@ export default function SplashScreen({ isReady, onFinish }: SplashScreenProps) {
       clearTimeout(timer);
       clearTimeout(hardFallback);
     };
-  }, []);
+  }, [authShowcase.bootSplashEnabled]);
 
   useEffect(() => {
     if (minTimeElapsed && isReady) {
       triggerFinish();
     }
   }, [minTimeElapsed, isReady]);
+
+  if (authShowcase.bootSplashEnabled === false) {
+    return null;
+  }
+
+  const splashPoster =
+    authShowcase.bootSplashImageUrl ||
+    '/assets/aistudio/Sheru_Esports__White_Lion_Battle_Royale_c906d3ba.png';
 
   return (
     <motion.div
@@ -58,9 +70,9 @@ export default function SplashScreen({ isReady, onFinish }: SplashScreenProps) {
     >
       {/* Mobile-centered poster container */}
       <div className="relative w-full max-w-lg h-[100dvh] overflow-hidden bg-black shadow-2xl">
-        {/* White Lion Battle Royale Splash Poster */}
+        {/* Admin-Managed Battle Royale Splash Poster */}
         <motion.img
-          src="/assets/aistudio/Sheru_Esports__White_Lion_Battle_Royale_c906d3ba.png"
+          src={splashPoster}
           alt={`${appName} - Battle Royale`}
           decoding="async"
           initial={{ opacity: 0, scale: 1.03 }}
@@ -100,7 +112,7 @@ export default function SplashScreen({ isReady, onFinish }: SplashScreenProps) {
               transition={{ duration: 1.2, repeat: Infinity }}
               className="text-[10px] font-black uppercase tracking-[0.22em] text-amber-300"
             >
-              {isReady ? 'Entering Arena...' : 'Loading Arena...'}
+              {isReady ? (authShowcase.bootSplashTagline || 'Entering Arena...') : 'Loading Arena...'}
             </motion.span>
 
             {isReady && (

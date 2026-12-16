@@ -21,6 +21,7 @@ import Home from './pages/Home';
 import WalletPage from './pages/Wallet';
 import ProfilePage from './pages/Profile';
 import GlobalNotificationListener from './components/GlobalNotificationListener';
+import DevicePermissionsModal from './components/DevicePermissionsModal';
 import SplashScreen from './components/SplashScreen';
 import SupportModal from './components/SupportModal';
 import { OfflineIndicator } from './components/PWAInstallButton';
@@ -1127,11 +1128,17 @@ export default function App() {
       <ScrollToTop />
       <OfflineIndicator />
       {isLoggedIn && user && !isUserBlocked && !isUnderMaintenance && (
-        <GlobalNotificationListener 
-          user={user} 
-          joinedMatchIds={joinedMatchIds} 
-          onPageChange={handlePageChange} 
-        />
+        <>
+          <GlobalNotificationListener 
+            user={user} 
+            joinedMatchIds={joinedMatchIds} 
+            onPageChange={handlePageChange} 
+          />
+          <DevicePermissionsModal
+            isLoggedIn={isLoggedIn && !isUserBlocked && !isUnderMaintenance}
+            isLandingWebsite={isLandingWebsite}
+          />
+        </>
       )}
       {isLoggedIn && user?.isAdmin && maintenance?.enabled && (
         <div className="mx-auto max-w-lg bg-amber-500 text-black px-3 py-1.5 flex items-center justify-between gap-2 text-[10px] font-black uppercase tracking-wider sticky top-0 z-50">

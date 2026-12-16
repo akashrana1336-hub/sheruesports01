@@ -30,6 +30,9 @@ import SafeImage from '../components/SafeImage';
 import { uploadOriginalImage } from '../utils/imageCompressor';
 import AdminNotificationsTab from '../components/AdminNotificationsTab';
 import AdminWebAppBuilderTab from '../components/AdminWebAppBuilderTab';
+import AdminAuthShowcaseCard from '../components/AdminAuthShowcaseCard';
+import AdminCredentialsCard from '../components/AdminCredentialsCard';
+import AdminFirestoreRulesCard from '../components/AdminFirestoreRulesCard';
 import AdminStaffTab from '../components/AdminStaffTab';
 import AdminModes from './AdminModes';
 import { useBranding, DEFAULT_APP_NAME, DEFAULT_APP_LOGO } from '../context/BrandingContext';
@@ -71,7 +74,7 @@ enum AdminTab {
   BANNERS = 'banners',
   PAYMENT = 'payment',
   IP_SECURITY = 'ip security',
-  WEBAPP_BUILDER = 'webapp builder'
+  WEBAPP_BUILDER = 'direct apk'
 }
 
 // Built-in rule presets for various game modes and sections
@@ -5554,6 +5557,15 @@ export default function AdminPage({ onPageChange, staffProfile, isStaffRoute }: 
                   Save App Branding
                 </button>
               </div>
+
+              {/* Login / Registration Splash & Showcase Manager */}
+              <AdminAuthShowcaseCard />
+
+              {/* Primary Admin Email & Password Credentials Manager */}
+              <AdminCredentialsCard />
+
+              {/* One-Tap Copy Latest Firebase Security Rules */}
+              <AdminFirestoreRulesCard />
 
               {/* Deposit & Withdrawal Amount Limits */}
               {renderWalletLimitsSection()}

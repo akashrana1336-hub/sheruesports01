@@ -1,10 +1,11 @@
 import React, { createContext, useContext, useEffect, useState, useCallback } from 'react';
 import { onAuthStateChanged } from 'firebase/auth';
-import { doc, onSnapshot } from 'firebase/firestore';
+import { doc, getDoc, onSnapshot } from 'firebase/firestore';
 import { auth, db } from '../lib/firebase';
 
 export const DEFAULT_APP_NAME = 'Sheru Esports';
 export const DEFAULT_APP_LOGO = '/assets/aistudio/66816a4c-48dd-4e0d-9d7d-d6484a7f52a2_d34d1b76.png';
+export const DEFAULT_BOOT_SPLASH_IMAGE = '/assets/aistudio/Sheru_Esports__White_Lion_Battle_Royale_c906d3ba.png';
 const BRANDING_STORAGE_KEY = 'sheru_esports_branding_v3';
 
 export interface AppBranding {
@@ -85,6 +86,48 @@ export interface MaintenanceConfig {
   updatedAt: number;
 }
 
+export interface AuthShowcaseSlide {
+  image: string;
+  enTagline: string;
+  hiTagline: string;
+}
+
+export interface AuthShowcaseConfig {
+  bootSplashEnabled: boolean;
+  bootSplashImageUrl: string;
+  bootSplashTagline: string;
+  showLanguageStep: boolean;
+  showWelcomeShowcase: boolean;
+  slides: AuthShowcaseSlide[];
+  updatedAt: number;
+}
+
+export const DEFAULT_AUTH_SHOWCASE: AuthShowcaseConfig = {
+  bootSplashEnabled: true,
+  bootSplashImageUrl: DEFAULT_BOOT_SPLASH_IMAGE,
+  bootSplashTagline: 'Entering Arena...',
+  showLanguageStep: true,
+  showWelcomeShowcase: true,
+  slides: [
+    {
+      image: '/assets/onboarding/slide-1.jpg',
+      enTagline: 'Play Free Fire Tournaments, Win Big Rewards.',
+      hiTagline: 'टूर्नामेंट खेलें और बड़े नकद इनाम जीतें।',
+    },
+    {
+      image: '/assets/onboarding/slide-2.jpg',
+      enTagline: 'Daily Custom Rooms, Live Standings & Fair Play.',
+      hiTagline: 'रोज़ाना कस्टम रूम, लाइव रैंक और फेयर प्ले मैच।',
+    },
+    {
+      image: '/assets/onboarding/slide-3.jpg',
+      enTagline: 'Instant UPI Withdrawals & Referral Cash Bonus.',
+      hiTagline: 'तुरंत UPI निकासी और रेफरल कैश बोनस पाएं।',
+    },
+  ],
+  updatedAt: 0,
+};
+
 interface CachedAppConfig {
   branding: AppBranding;
   walletLimits: WalletLimits;
@@ -94,6 +137,7 @@ interface CachedAppConfig {
   loginPopup: LoginPopupConfig;
   socialMedia: SocialMediaConfig;
   maintenance: MaintenanceConfig;
+  authShowcase: AuthShowcaseConfig;
   revenueResetAt: number;
 }
 
@@ -168,6 +212,7 @@ const DEFAULT_CONFIG: CachedAppConfig = {
     actionUrl: '',
     updatedAt: 0,
   },
+  authShowcase: DEFAULT_AUTH_SHOWCASE,
   revenueResetAt: 0,
 };
 
@@ -179,6 +224,7 @@ interface BrandingContextValue extends AppBranding {
   loginPopup: LoginPopupConfig;
   socialMedia: SocialMediaConfig;
   maintenance: MaintenanceConfig;
+  authShowcase: AuthShowcaseConfig;
   revenueResetAt: number;
   updateLocalBranding: (next: Partial<AppBranding>) => void;
   updateLocalWalletLimits: (next: Partial<WalletLimits>) => void;
@@ -188,6 +234,7 @@ interface BrandingContextValue extends AppBranding {
   updateLocalLoginPopup: (next: Partial<LoginPopupConfig>) => void;
   updateLocalSocialMedia: (next: Partial<SocialMediaConfig>) => void;
   updateLocalMaintenance: (next: Partial<MaintenanceConfig>) => void;
+  updateLocalAuthShowcase: (next: Partial<AuthShowcaseConfig>) => void;
   updateLocalRevenueResetAt: (tsMs: number) => void;
   resetBrandingDefaults: () => AppBranding;
 }
@@ -203,6 +250,43 @@ function toTimestampMs(val: any): number {
   if (typeof val?.toMillis === 'function') return val.toMillis();
   if (typeof val?.seconds === 'number') return val.seconds * 1000;
   return 0;
+}
+
+function sanitizeAuthShowcase(raw: any): AuthShowcaseConfig {
+  if (!raw || typeof raw !== 'object') return DEFAULT_AUTH_SHOWCASE;
+  const rawSlides = Array.isArray(raw.slides) ? raw.slides : [];
+  const slides: AuthShowcaseSlide[] = DEFAULT_AUTH_SHOWCASE.slides.map((defSlide, idx) => {
+    const incoming = rawSlides[idx];
+    return {
+      image:
+        typeof incoming?.image === 'string' && incoming.image.trim()
+          ? incoming.image.trim()
+          : defSlide.image,
+      enTagline:
+        typeof incoming?.enTagline === 'string' && incoming.enTagline.trim()
+          ? incoming.enTagline.trim()
+          : defSlide.enTagline,
+      hiTagline:
+        typeof incoming?.hiTagline === 'string' && incoming.hiTagline.trim()
+          ? incoming.hiTagline.trim()
+          : defSlide.hiTagline,
+    };
+  });
+  return {
+    bootSplashEnabled: raw.bootSplashEnabled !== false,
+    bootSplashImageUrl:
+      typeof raw.bootSplashImageUrl === 'string' && raw.bootSplashImageUrl.trim()
+        ? raw.bootSplashImageUrl.trim()
+        : DEFAULT_BOOT_SPLASH_IMAGE,
+    bootSplashTagline:
+      typeof raw.bootSplashTagline === 'string' && raw.bootSplashTagline.trim()
+        ? raw.bootSplashTagline.trim()
+        : DEFAULT_AUTH_SHOWCASE.bootSplashTagline,
+    showLanguageStep: raw.showLanguageStep !== false,
+    showWelcomeShowcase: raw.showWelcomeShowcase !== false,
+    slides,
+    updatedAt: toTimestampMs(raw.updatedAt),
+  };
 }
 
 function readCachedConfig(): CachedAppConfig {
@@ -296,6 +380,7 @@ function readCachedConfig(): CachedAppConfig {
           actionUrl: typeof mt?.actionUrl === 'string' ? mt.actionUrl : '',
           updatedAt: toTimestampMs(mt?.updatedAt),
         },
+        authShowcase: sanitizeAuthShowcase(parsed?.authShowcase),
         revenueResetAt: toTimestampMs(parsed?.revenueResetAt),
       };
     }
@@ -324,6 +409,15 @@ function writeCachedConfig(config: CachedAppConfig) {
         ...config.maintenance,
         imageUrl: shrinkDataUriForCache(config.maintenance.imageUrl),
       },
+      authShowcase: {
+        ...config.authShowcase,
+        bootSplashImageUrl:
+          shrinkDataUriForCache(config.authShowcase.bootSplashImageUrl) || DEFAULT_BOOT_SPLASH_IMAGE,
+        slides: config.authShowcase.slides.map((s, idx) => ({
+          ...s,
+          image: shrinkDataUriForCache(s.image) || DEFAULT_AUTH_SHOWCASE.slides[idx]?.image || s.image,
+        })),
+      },
     };
     localStorage.setItem(BRANDING_STORAGE_KEY, JSON.stringify(cacheSafe));
   } catch {
@@ -341,6 +435,7 @@ const BrandingContext = createContext<BrandingContextValue>({
   loginPopup: DEFAULT_CONFIG.loginPopup,
   socialMedia: DEFAULT_CONFIG.socialMedia,
   maintenance: DEFAULT_CONFIG.maintenance,
+  authShowcase: DEFAULT_AUTH_SHOWCASE,
   revenueResetAt: 0,
   updateLocalBranding: () => {},
   updateLocalWalletLimits: () => {},
@@ -350,6 +445,7 @@ const BrandingContext = createContext<BrandingContextValue>({
   updateLocalLoginPopup: () => {},
   updateLocalSocialMedia: () => {},
   updateLocalMaintenance: () => {},
+  updateLocalAuthShowcase: () => {},
   updateLocalRevenueResetAt: () => {},
   resetBrandingDefaults: () => DEFAULT_CONFIG.branding,
 });
@@ -491,6 +587,20 @@ export function BrandingProvider({ children }: { children: React.ReactNode }) {
     });
   }, []);
 
+  const applyAuthShowcase = useCallback((next: Partial<AuthShowcaseConfig>) => {
+    setConfig((prev) => {
+      const merged: CachedAppConfig = {
+        ...prev,
+        authShowcase: sanitizeAuthShowcase({
+          ...prev.authShowcase,
+          ...next,
+        }),
+      };
+      writeCachedConfig(merged);
+      return merged;
+    });
+  }, []);
+
   const applyRevenueResetAt = useCallback((tsMs: number) => {
     setConfig((prev) => {
       const merged: CachedAppConfig = {
@@ -515,10 +625,30 @@ export function BrandingProvider({ children }: { children: React.ReactNode }) {
     document.title = `${config.branding.appName} - Free Fire Esports`;
   }, [config.branding.appName]);
 
+  // Fetch public pre-login Splash & Login/Register Showcase config even before auth
+  useEffect(() => {
+    let active = true;
+    getDoc(doc(db, 'appSettings', 'auth_showcase'))
+      .then((snap) => {
+        if (!active || !snap.exists()) return;
+        const sanitized = sanitizeAuthShowcase(snap.data());
+        setConfig((prev) => {
+          const next: CachedAppConfig = { ...prev, authShowcase: sanitized };
+          writeCachedConfig(next);
+          return next;
+        });
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, []);
+
   useEffect(() => {
     let unsubSettings: (() => void) | null = null;
     let unsubPopup: (() => void) | null = null;
     let unsubMaintenance: (() => void) | null = null;
+    let unsubAuthShowcase: (() => void) | null = null;
 
     const unsubAuth = onAuthStateChanged(auth, (firebaseUser) => {
       if (unsubSettings) {
@@ -532,6 +662,10 @@ export function BrandingProvider({ children }: { children: React.ReactNode }) {
       if (unsubMaintenance) {
         unsubMaintenance();
         unsubMaintenance = null;
+      }
+      if (unsubAuthShowcase) {
+        unsubAuthShowcase();
+        unsubAuthShowcase = null;
       }
 
       if (!firebaseUser) return;
@@ -639,6 +773,7 @@ export function BrandingProvider({ children }: { children: React.ReactNode }) {
                   }
                 : prev.socialMedia,
               maintenance: prev.maintenance,
+              authShowcase: prev.authShowcase,
               revenueResetAt: toTimestampMs(data?.adminStats?.revenueResetAt) || prev.revenueResetAt,
             };
             writeCachedConfig(next);
@@ -703,6 +838,21 @@ export function BrandingProvider({ children }: { children: React.ReactNode }) {
           // Keep cached maintenance config if snapshot fails
         }
       );
+      unsubAuthShowcase = onSnapshot(
+        doc(db, 'appSettings', 'auth_showcase'),
+        (snap) => {
+          if (!snap.exists()) return;
+          const sanitized = sanitizeAuthShowcase(snap.data());
+          setConfig((prev) => {
+            const next: CachedAppConfig = { ...prev, authShowcase: sanitized };
+            writeCachedConfig(next);
+            return next;
+          });
+        },
+        () => {
+          // Keep cached auth showcase if snapshot fails
+        }
+      );
     });
 
     return () => {
@@ -710,6 +860,7 @@ export function BrandingProvider({ children }: { children: React.ReactNode }) {
       if (unsubSettings) unsubSettings();
       if (unsubPopup) unsubPopup();
       if (unsubMaintenance) unsubMaintenance();
+      if (unsubAuthShowcase) unsubAuthShowcase();
     };
   }, []);
 
@@ -725,6 +876,7 @@ export function BrandingProvider({ children }: { children: React.ReactNode }) {
         loginPopup: config.loginPopup,
         socialMedia: config.socialMedia,
         maintenance: config.maintenance,
+        authShowcase: config.authShowcase,
         revenueResetAt: config.revenueResetAt,
         updateLocalBranding: applyBranding,
         updateLocalWalletLimits: applyWalletLimits,
@@ -734,6 +886,7 @@ export function BrandingProvider({ children }: { children: React.ReactNode }) {
         updateLocalLoginPopup: applyLoginPopup,
         updateLocalSocialMedia: applySocialMedia,
         updateLocalMaintenance: applyMaintenance,
+        updateLocalAuthShowcase: applyAuthShowcase,
         updateLocalRevenueResetAt: applyRevenueResetAt,
         resetBrandingDefaults,
       }}

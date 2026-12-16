@@ -1,6 +1,11 @@
 import { initializeApp } from 'firebase/app';
 import { getAuth } from 'firebase/auth';
-import { getFirestore, setLogLevel } from 'firebase/firestore';
+import {
+  getFirestore,
+  initializeFirestore,
+  setLogLevel,
+  type Firestore,
+} from 'firebase/firestore';
 import { getStorage } from 'firebase/storage';
 import firebaseConfig from '../../firebase-applet-config.json';
 
@@ -14,7 +19,19 @@ const databaseId =
     ? firebaseConfig.firestoreDatabaseId
     : undefined;
 
-export const db = databaseId ? getFirestore(app, databaseId) : getFirestore(app);
+function createFirestoreClient(): Firestore {
+  try {
+    return initializeFirestore(
+      app,
+      { experimentalForceLongPolling: true },
+      databaseId
+    );
+  } catch {
+    return databaseId ? getFirestore(app, databaseId) : getFirestore(app);
+  }
+}
+
+export const db = createFirestoreClient();
 
 export const storage = getStorage(app);
 // Preserve default multi-tier persistence (IndexedDB -> localStorage) for Android WebViews & PWAs

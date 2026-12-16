@@ -19,6 +19,10 @@ import {
   Sparkles,
   Copy,
   Check,
+  Mic,
+  Volume2,
+  Camera,
+  FolderOpen,
 } from 'lucide-react';
 import { auth, db } from '../lib/firebase';
 import { doc, setDoc } from 'firebase/firestore';
@@ -56,7 +60,12 @@ interface WebAppConfigState {
   iconUrl: string;
   maskableIconUrl: string;
   enableNotifications: boolean;
+  enableSound: boolean;
+  enableMicrophone: boolean;
+  enableCamera: boolean;
+  enableStorage: boolean;
   enableLocation: boolean;
+  promptPermissionsOnLaunch: boolean;
   enableSiteSettingsShortcut: boolean;
   splashFadeMs: number;
   signingMode: 'auto' | 'reuse' | 'unsigned';
@@ -78,17 +87,22 @@ const DEFAULT_CONFIG: WebAppConfigState = {
   versionName: '1.0.0',
   versionCode: 1,
   appUrl: PUBLISHED_DEFAULT_URL,
-  engine: 'twa_customtabs',
-  display: 'standalone',
+  engine: 'webview',
+  display: 'fullscreen',
   orientation: 'portrait',
   themeColor: '#07080d',
   backgroundColor: '#07080d',
   iconUrl: '/app-icon-512.png',
   maskableIconUrl: '/app-icon-maskable.png',
   enableNotifications: true,
+  enableSound: true,
+  enableMicrophone: true,
+  enableCamera: false,
+  enableStorage: true,
   enableLocation: false,
-  enableSiteSettingsShortcut: true,
-  splashFadeMs: 300,
+  promptPermissionsOnLaunch: true,
+  enableSiteSettingsShortcut: false,
+  splashFadeMs: 250,
   signingMode: 'auto',
   publishToUsers: true,
   sha256Fingerprint: '',
@@ -185,6 +199,12 @@ export default function AdminWebAppBuilderTab() {
           display: cfg.display,
           orientation: cfg.orientation,
           enableNotifications: cfg.enableNotifications,
+          enableSound: cfg.enableSound,
+          enableMicrophone: cfg.enableMicrophone,
+          enableCamera: cfg.enableCamera,
+          enableStorage: cfg.enableStorage,
+          enableLocation: cfg.enableLocation,
+          promptPermissionsOnLaunch: cfg.promptPermissionsOnLaunch,
           publishToUsers: cfg.publishToUsers,
           sha256Fingerprint: cfg.sha256Fingerprint || '',
           hostedApkUrl: cfg.hostedApkUrl?.trim() || '',
@@ -218,14 +238,14 @@ export default function AdminWebAppBuilderTab() {
       });
       const data = await res.json();
       if (!res.ok || !data?.success) {
-        throw new Error(data?.error || 'Failed to save WebApp configuration.');
+        throw new Error(data?.error || 'Failed to save Direct APK configuration.');
       }
       setConfig({ ...DEFAULT_CONFIG, ...data.config });
       setHasSavedKeystore(Boolean(data.hasSavedKeystore));
       await syncSummaryToFirestore(data.config);
       setFeedback({
         type: 'success',
-        text: 'WebApp manifest, theme & Android configuration saved!',
+        text: 'Direct APK build settings & device permissions saved!',
       });
     } catch (err: any) {
       setFeedback({ type: 'error', text: err?.message || 'Save failed.' });
@@ -433,7 +453,7 @@ export default function AdminWebAppBuilderTab() {
       <div className="p-10 bg-neutral-900 border border-neutral-800 rounded-3xl flex flex-col items-center justify-center gap-3">
         <Loader2 size={28} className="animate-spin text-purple-400" />
         <p className="text-xs font-bold uppercase tracking-widest text-neutral-400">
-          Loading WebApp &amp; APK Studio...
+          Loading Direct APK Converter...
         </p>
       </div>
     );
@@ -450,15 +470,15 @@ export default function AdminWebAppBuilderTab() {
             </div>
             <div className="min-w-0">
               <h3 className="text-base font-black uppercase tracking-tight text-white">
-                WebApp &amp; Direct APK Builder
+                Direct Android APK Converter
               </h3>
               <p className="text-[11px] text-neutral-400 leading-snug mt-0.5">
-                Configure your Android package, engine &amp; permissions and generate a signed APK directly — zero GitHub setup required.
+                Convert directly into a standalone fullscreen Android APK with native app feel and device permissions (Notifications, Sound, Mic) — zero browser bar or GitHub needed.
               </p>
             </div>
           </div>
           <span className="px-2.5 py-1 rounded-lg bg-emerald-500/15 border border-emerald-500/30 text-emerald-400 text-[10px] font-black uppercase tracking-wider whitespace-nowrap shrink-0">
-            No GitHub
+            Direct APK
           </span>
         </div>
 
@@ -468,7 +488,7 @@ export default function AdminWebAppBuilderTab() {
             <div className="flex items-center justify-between gap-2">
               <div className="min-w-0">
                 <p className="text-[10px] font-black uppercase tracking-widest text-emerald-400">
-                  Signed Android Build Ready
+                  Signed Android APK Ready
                 </p>
                 <p className="text-xs font-bold text-white truncate mt-0.5">
                   {latestBuildInfo.apkFileName}
@@ -476,7 +496,7 @@ export default function AdminWebAppBuilderTab() {
                 <p className="text-[10px] text-neutral-300 font-mono tabular-nums mt-0.5">
                   v{latestBuildInfo.appVersion} (Code {latestBuildInfo.versionCode}) •{' '}
                   {(latestBuildInfo.apkSizeBytes / (1024 * 1024)).toFixed(2)} MB •{' '}
-                  {latestBuildInfo.engine === 'webview' ? 'WebView Engine' : 'TWA Custom Tabs'}
+                  {latestBuildInfo.engine === 'webview' ? 'Direct Native App' : 'TWA Engine'}
                 </p>
               </div>
               <CheckCircle2 size={22} className="text-emerald-400 shrink-0" />
@@ -680,12 +700,12 @@ export default function AdminWebAppBuilderTab() {
         </div>
       </div>
 
-      {/* 2. Live App URL */}
+      {/* 2. App Endpoint */}
       <div className="p-5 bg-neutral-900 border border-neutral-800 rounded-3xl space-y-3.5">
         <div className="flex items-center justify-between gap-2">
           <h4 className="text-xs font-black uppercase tracking-widest text-neutral-300 flex items-center gap-2">
             <Globe size={14} className="text-sky-400" />
-            Live Web App HTTPS URL
+            Published Arena HTTPS Endpoint
           </h4>
           <a
             href="/manifest.json"
@@ -693,7 +713,7 @@ export default function AdminWebAppBuilderTab() {
             rel="noopener noreferrer"
             className="text-[10px] font-bold text-sky-400 hover:text-sky-300 flex items-center gap-1 whitespace-nowrap"
           >
-            Preview Manifest <ExternalLink size={11} />
+            App Config <ExternalLink size={11} />
           </a>
         </div>
 
@@ -725,55 +745,55 @@ export default function AdminWebAppBuilderTab() {
         </div>
 
         <p className="text-[11px] text-neutral-400 leading-relaxed">
-          APK points to this public <span className="font-mono text-neutral-200">https://</span> URL. Make sure your app is published so players can open it without any workspace login gate.
+          APK packages this public endpoint directly inside a clean Android container with <span className="font-mono text-neutral-200">app_mode=1</span> so players experience zero browser feel.
         </p>
       </div>
 
-      {/* 3. Engine & Anti-Crash Options */}
+      {/* 3. Native Engine & Android Permissions */}
       <div className="p-5 bg-neutral-900 border border-neutral-800 rounded-3xl space-y-4">
         <h4 className="text-xs font-black uppercase tracking-widest text-neutral-300 flex items-center gap-2">
           <Cpu size={14} className="text-emerald-400" />
-          App Engine &amp; Crash Protection
+          Native Container &amp; Device Permissions
         </h4>
 
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
           <button
             type="button"
-            onClick={() => setConfig((prev) => ({ ...prev, engine: 'twa_customtabs' }))}
+            onClick={() => setConfig((prev) => ({ ...prev, engine: 'webview', display: 'fullscreen' }))}
             className={`p-3.5 rounded-2xl border text-left transition-all ${
-              config.engine === 'twa_customtabs'
+              config.engine === 'webview'
                 ? 'bg-emerald-500/15 border-emerald-500/50 text-white'
                 : 'bg-black/60 border-neutral-800 text-neutral-400 hover:border-neutral-700'
             }`}
           >
             <div className="flex items-center justify-between gap-2">
-              <span className="text-xs font-black uppercase">TWA Custom Tabs</span>
+              <span className="text-xs font-black uppercase">Direct Fullscreen APK</span>
               <span className="px-2 py-0.5 rounded bg-emerald-500 text-black text-[9px] font-black uppercase">
-                Recommended
+                Native Feel
               </span>
             </div>
             <p className="text-[11px] text-neutral-300 mt-1.5 leading-snug">
-              Zero Google Login crashes, full UPI payment redirects &amp; native push support.
+              Pure Android app container — no Chrome bar, hidden browser chrome, immersive esports shell.
             </p>
           </button>
 
           <button
             type="button"
-            onClick={() => setConfig((prev) => ({ ...prev, engine: 'webview' }))}
+            onClick={() => setConfig((prev) => ({ ...prev, engine: 'twa_customtabs', display: 'standalone' }))}
             className={`p-3.5 rounded-2xl border text-left transition-all ${
-              config.engine === 'webview'
+              config.engine === 'twa_customtabs'
                 ? 'bg-purple-500/15 border-purple-500/50 text-white'
                 : 'bg-black/60 border-neutral-800 text-neutral-400 hover:border-neutral-700'
             }`}
           >
             <div className="flex items-center justify-between gap-2">
-              <span className="text-xs font-black uppercase">WebView Fallback</span>
+              <span className="text-xs font-black uppercase">TWA Mode</span>
               <span className="px-2 py-0.5 rounded bg-neutral-800 text-neutral-300 text-[9px] font-bold uppercase">
-                Classic
+                Optional
               </span>
             </div>
             <p className="text-[11px] text-neutral-400 mt-1.5 leading-snug">
-              Runs inside Android WebView container when Chrome TWA is unavailable.
+              Chrome-backed Trusted Activity for external Google OAuth &amp; Play Store verification.
             </p>
           </button>
         </div>
@@ -788,13 +808,13 @@ export default function AdminWebAppBuilderTab() {
               onChange={(e) =>
                 setConfig((prev) => ({
                   ...prev,
-                  display: e.target.value === 'fullscreen' ? 'fullscreen' : 'standalone',
+                  display: e.target.value === 'standalone' ? 'standalone' : 'fullscreen',
                 }))
               }
               className="w-full h-11 bg-black border border-neutral-800 rounded-xl px-3 text-xs font-bold text-white outline-none focus:border-purple-500"
             >
-              <option value="standalone">Standalone (Clean App Window)</option>
-              <option value="fullscreen">Fullscreen (Immersive Mode)</option>
+              <option value="fullscreen">Fullscreen (Zero Browser Feel)</option>
+              <option value="standalone">Standalone Window</option>
             </select>
           </div>
 
@@ -820,13 +840,17 @@ export default function AdminWebAppBuilderTab() {
 
         {/* Permissions & Publishing Toggles */}
         <div className="space-y-2 pt-1">
+          <p className="text-[10px] font-black uppercase tracking-widest text-amber-400 ml-1">
+            Android App Permission Requests
+          </p>
+
           <label className="flex items-center justify-between gap-3 p-3 rounded-2xl bg-black/60 border border-neutral-800 cursor-pointer">
             <div className="flex items-center gap-2.5 min-w-0">
               <Bell size={16} className="text-purple-400 shrink-0" />
               <div className="min-w-0">
-                <p className="text-xs font-bold text-white">Notification Permission &amp; Delegation</p>
+                <p className="text-xs font-bold text-white">Notification Permission</p>
                 <p className="text-[10px] text-neutral-400 truncate">
-                  Enables Android POST_NOTIFICATIONS &amp; TWA push alerts for matches/deposits
+                  Requests POST_NOTIFICATIONS for Room ID, deposits, withdrawals &amp; results
                 </p>
               </div>
             </div>
@@ -842,11 +866,91 @@ export default function AdminWebAppBuilderTab() {
 
           <label className="flex items-center justify-between gap-3 p-3 rounded-2xl bg-black/60 border border-neutral-800 cursor-pointer">
             <div className="flex items-center gap-2.5 min-w-0">
+              <Volume2 size={16} className="text-amber-400 shrink-0" />
+              <div className="min-w-0">
+                <p className="text-xs font-bold text-white">Sound &amp; Vibration Alerts</p>
+                <p className="text-[10px] text-neutral-400 truncate">
+                  Unlocks match chimes, prize sound effects, and haptic feedback
+                </p>
+              </div>
+            </div>
+            <input
+              type="checkbox"
+              checked={config.enableSound}
+              onChange={(e) =>
+                setConfig((prev) => ({ ...prev, enableSound: e.target.checked }))
+              }
+              className="w-4 h-4 accent-amber-500 shrink-0"
+            />
+          </label>
+
+          <label className="flex items-center justify-between gap-3 p-3 rounded-2xl bg-black/60 border border-neutral-800 cursor-pointer">
+            <div className="flex items-center gap-2.5 min-w-0">
+              <Mic size={16} className="text-emerald-400 shrink-0" />
+              <div className="min-w-0">
+                <p className="text-xs font-bold text-white">Microphone Permission (Mic)</p>
+                <p className="text-[10px] text-neutral-400 truncate">
+                  Requests audio mic access for squad communication &amp; voice reports
+                </p>
+              </div>
+            </div>
+            <input
+              type="checkbox"
+              checked={config.enableMicrophone}
+              onChange={(e) =>
+                setConfig((prev) => ({ ...prev, enableMicrophone: e.target.checked }))
+              }
+              className="w-4 h-4 accent-emerald-500 shrink-0"
+            />
+          </label>
+
+          <label className="flex items-center justify-between gap-3 p-3 rounded-2xl bg-black/60 border border-neutral-800 cursor-pointer">
+            <div className="flex items-center gap-2.5 min-w-0">
+              <Camera size={16} className="text-pink-400 shrink-0" />
+              <div className="min-w-0">
+                <p className="text-xs font-bold text-white">Camera Permission (Optional)</p>
+                <p className="text-[10px] text-neutral-400 truncate">
+                  Allow quick camera capture for KYC &amp; match proof uploads
+                </p>
+              </div>
+            </div>
+            <input
+              type="checkbox"
+              checked={config.enableCamera}
+              onChange={(e) =>
+                setConfig((prev) => ({ ...prev, enableCamera: e.target.checked }))
+              }
+              className="w-4 h-4 accent-pink-500 shrink-0"
+            />
+          </label>
+
+          <label className="flex items-center justify-between gap-3 p-3 rounded-2xl bg-black/60 border border-neutral-800 cursor-pointer">
+            <div className="flex items-center gap-2.5 min-w-0">
+              <FolderOpen size={16} className="text-orange-400 shrink-0" />
+              <div className="min-w-0">
+                <p className="text-xs font-bold text-white">Storage / Screenshot Access</p>
+                <p className="text-[10px] text-neutral-400 truncate">
+                  Allow uploading deposit screenshots, profile DP &amp; match proofs
+                </p>
+              </div>
+            </div>
+            <input
+              type="checkbox"
+              checked={config.enableStorage}
+              onChange={(e) =>
+                setConfig((prev) => ({ ...prev, enableStorage: e.target.checked }))
+              }
+              className="w-4 h-4 accent-orange-500 shrink-0"
+            />
+          </label>
+
+          <label className="flex items-center justify-between gap-3 p-3 rounded-2xl bg-black/60 border border-neutral-800 cursor-pointer">
+            <div className="flex items-center gap-2.5 min-w-0">
               <MapPin size={16} className="text-sky-400 shrink-0" />
               <div className="min-w-0">
-                <p className="text-xs font-bold text-white">Location Delegation (Optional)</p>
+                <p className="text-xs font-bold text-white">Location Permission (Optional)</p>
                 <p className="text-[10px] text-neutral-400 truncate">
-                  Only enable if tournament verification needs geolocation
+                  Only enable if regional tournament verification requires GPS
                 </p>
               </div>
             </div>
@@ -857,6 +961,26 @@ export default function AdminWebAppBuilderTab() {
                 setConfig((prev) => ({ ...prev, enableLocation: e.target.checked }))
               }
               className="w-4 h-4 accent-sky-500 shrink-0"
+            />
+          </label>
+
+          <label className="flex items-center justify-between gap-3 p-3 rounded-2xl bg-amber-500/10 border border-amber-500/30 cursor-pointer">
+            <div className="flex items-center gap-2.5 min-w-0">
+              <ShieldCheck size={16} className="text-amber-400 shrink-0" />
+              <div className="min-w-0">
+                <p className="text-xs font-bold text-amber-200">Ask Permissions Automatically on App Launch</p>
+                <p className="text-[10px] text-amber-200/75 truncate">
+                  Shows the native permission prompt sheet when players enter the arena
+                </p>
+              </div>
+            </div>
+            <input
+              type="checkbox"
+              checked={config.promptPermissionsOnLaunch}
+              onChange={(e) =>
+                setConfig((prev) => ({ ...prev, promptPermissionsOnLaunch: e.target.checked }))
+              }
+              className="w-4 h-4 accent-amber-500 shrink-0"
             />
           </label>
 
@@ -1121,7 +1245,7 @@ export default function AdminWebAppBuilderTab() {
           className="min-h-[50px] px-5 rounded-2xl bg-neutral-900 hover:bg-neutral-800 border border-neutral-700 text-white text-xs font-black uppercase tracking-wider flex items-center justify-center gap-2 whitespace-nowrap transition-colors disabled:opacity-50"
         >
           {savingConfig ? <Loader2 size={16} className="animate-spin" /> : <Save size={16} />}
-          Save WebApp Settings
+          Save APK Settings
         </button>
 
         <button
@@ -1133,12 +1257,12 @@ export default function AdminWebAppBuilderTab() {
           {buildState.active ? (
             <>
               <Loader2 size={16} className="animate-spin" />
-              Building APK...
+              Converting Direct APK...
             </>
           ) : (
             <>
               <RefreshCw size={16} />
-              Build &amp; Generate APK
+              Convert &amp; Build Direct APK
             </>
           )}
         </button>

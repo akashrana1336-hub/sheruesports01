@@ -5,8 +5,12 @@
       "description": "User profile and balance information",
       "type": "object",
       "properties": {
+        "firstName": { "type": "string" },
+        "lastName": { "type": "string" },
+        "fullName": { "type": "string" },
         "username": { "type": "string" },
         "email": { "type": "string" },
+        "countryCode": { "type": "string" },
         "phone": { "type": "string" },
         "photoURL": { "type": "string" },
         "referralCode": { "type": "string" },
@@ -136,9 +140,38 @@
             "display": { "type": "string", "enum": ["standalone", "fullscreen"] },
             "orientation": { "type": "string", "enum": ["portrait", "default"] },
             "enableNotifications": { "type": "boolean" },
+            "enableSound": { "type": "boolean" },
+            "enableMicrophone": { "type": "boolean" },
+            "enableCamera": { "type": "boolean" },
+            "enableStorage": { "type": "boolean" },
+            "enableLocation": { "type": "boolean" },
+            "promptPermissionsOnLaunch": { "type": "boolean" },
             "publishToUsers": { "type": "boolean" },
             "hostedApkUrl": { "type": "string" },
             "sha256Fingerprint": { "type": "string" },
+            "updatedAt": { "type": "number" }
+          }
+        },
+        "authShowcase": {
+          "type": "object",
+          "properties": {
+            "bootSplashEnabled": { "type": "boolean" },
+            "bootSplashImageUrl": { "type": "string" },
+            "bootSplashTagline": { "type": "string" },
+            "showLanguageStep": { "type": "boolean" },
+            "showWelcomeShowcase": { "type": "boolean" },
+            "slides": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "id": { "type": "string" },
+                  "imageUrl": { "type": "string" },
+                  "taglineEn": { "type": "string" },
+                  "taglineHi": { "type": "string" }
+                }
+              }
+            },
             "updatedAt": { "type": "number" }
           }
         }
@@ -479,7 +512,7 @@
     },
     "/appSettings/{settingId}": {
       "schema": "AppSettings",
-      "description": "Global application configuration including branding, security_ip, login_popup, maintenance, social_media, and referral_support"
+      "description": "Global application configuration including branding, auth_showcase, webapp_config, security_ip, login_popup, maintenance, social_media, and referral_support"
     },
     "/admins/{adminId}": {
       "schema": "object",

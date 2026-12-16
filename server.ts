@@ -4,7 +4,8 @@ import path from "path";
 import { fileURLToPath } from "url";
 import { initializeApp as initializeFrontendApp } from "firebase/app";
 import { 
-  getFirestore as getFrontendFirestore, 
+  getFirestore as getFrontendFirestore,
+  initializeFirestore as initializeFrontendFirestore,
   collection, 
   doc,
   getDoc,
@@ -100,9 +101,19 @@ try {
 const frontendApp = initializeFrontendApp(firebaseConfig);
 const hasCustomDatabaseId =
   Boolean(firebaseConfig.firestoreDatabaseId) && firebaseConfig.firestoreDatabaseId !== "(default)";
-const frontendFirestore = hasCustomDatabaseId
-  ? getFrontendFirestore(frontendApp, firebaseConfig.firestoreDatabaseId)
-  : getFrontendFirestore(frontendApp);
+const frontendDatabaseId = hasCustomDatabaseId ? firebaseConfig.firestoreDatabaseId : undefined;
+let frontendFirestore;
+try {
+  frontendFirestore = initializeFrontendFirestore(
+    frontendApp,
+    { experimentalForceLongPolling: true },
+    frontendDatabaseId
+  );
+} catch {
+  frontendFirestore = hasCustomDatabaseId
+    ? getFrontendFirestore(frontendApp, firebaseConfig.firestoreDatabaseId)
+    : getFrontendFirestore(frontendApp);
+}
 
 // Get reference to the specific Firestore database
 let firestore: any;
@@ -1046,6 +1057,15 @@ async function startServer() {
   serverApp.get("/api/webapp/latest", async (_req, res) => {
     const cfg = loadWebAppConfig();
     const last = cfg.lastBuild;
+    const localPermissions = {
+      enableNotifications: cfg.enableNotifications,
+      enableSound: cfg.enableSound,
+      enableMicrophone: cfg.enableMicrophone,
+      enableCamera: cfg.enableCamera,
+      enableStorage: cfg.enableStorage,
+      enableLocation: cfg.enableLocation,
+      promptPermissionsOnLaunch: cfg.promptPermissionsOnLaunch,
+    };
     if (cfg.publishToUsers && last?.apkFileName) {
       const safePath = resolveBuildArtifactPath(last.apkFileName);
       if (safePath && fs.existsSync(safePath)) {
@@ -1061,6 +1081,7 @@ async function startServer() {
           builtAt: last.builtAt,
           engine: last.engine,
           packageId: cfg.packageId,
+          permissions: localPermissions,
         });
       }
     }
@@ -1077,6 +1098,7 @@ async function startServer() {
         builtAt: cfg.updatedAt,
         engine: cfg.engine,
         packageId: cfg.packageId,
+        permissions: localPermissions,
       });
     }
 
@@ -1086,6 +1108,15 @@ async function startServer() {
         const remote = snap.data() as any;
         const canPublish = remote?.publishToUsers !== false;
         const remoteHosted = typeof remote?.hostedApkUrl === "string" ? remote.hostedApkUrl.trim() : "";
+        const remotePermissions = {
+          enableNotifications: remote?.enableNotifications !== false,
+          enableSound: remote?.enableSound !== false,
+          enableMicrophone: remote?.enableMicrophone !== false,
+          enableCamera: remote?.enableCamera === true,
+          enableStorage: remote?.enableStorage !== false,
+          enableLocation: remote?.enableLocation === true,
+          promptPermissionsOnLaunch: remote?.promptPermissionsOnLaunch !== false,
+        };
         if (canPublish && remoteHosted && remoteHosted.startsWith("https://")) {
           return res.json({
             hasApk: true,
@@ -1098,8 +1129,16 @@ async function startServer() {
             builtAt: Number(remote?.lastBuild?.builtAt || remote?.updatedAt || Date.now()),
             engine: remote?.engine || cfg.engine,
             packageId: remote?.packageId || cfg.packageId,
+            permissions: remotePermissions,
           });
         }
+        return res.json({
+          hasApk: false,
+          appName: remote?.appName || cfg.appName,
+          versionName: remote?.versionName || cfg.versionName,
+          packageId: remote?.packageId || cfg.packageId,
+          permissions: remotePermissions,
+        });
       }
     } catch {
       // Ignore fallback read errors
@@ -1110,7 +1149,26 @@ async function startServer() {
       appName: cfg.appName,
       versionName: cfg.versionName,
       packageId: cfg.packageId,
+      permissions: localPermissions,
     });
+  });
+
+  serverApp.get("/api/admin/firestore-rules", async (req, res) => {
+    const adminCaller = await verifyCallerAdmin(
+      req.headers.authorization,
+      app,
+      firebaseConfig.apiKey || ""
+    );
+    if (!adminCaller) {
+      return res.status(401).json({ success: false, error: "Admin authentication required." });
+    }
+    try {
+      const rulesPath = path.join(__dirname, "firestore.rules");
+      const rules = fs.readFileSync(rulesPath, "utf8");
+      return res.json({ success: true, rules });
+    } catch (err: any) {
+      return res.status(500).json({ success: false, error: err?.message || "Failed to read firestore.rules." });
+    }
   });
 
   serverApp.get("/api/webapp/config", async (req, res) => {
