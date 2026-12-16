@@ -16,9 +16,9 @@ import {
   linkWithCredential,
   reauthenticateWithCredential,
   reauthenticateWithPopup,
+  signInWithEmailAndPassword,
   updateEmail,
   updatePassword,
-  verifyBeforeUpdateEmail,
 } from 'firebase/auth';
 import { doc, updateDoc } from 'firebase/firestore';
 import { auth, db } from '../lib/firebase';
@@ -42,6 +42,7 @@ export default function AdminCredentialsCard() {
   // Email Change State
   const [newEmail, setNewEmail] = useState('');
   const [currentPasswordForEmail, setCurrentPasswordForEmail] = useState('');
+  const [showEmailPassword, setShowEmailPassword] = useState(false);
   const [emailLoading, setEmailLoading] = useState(false);
   const [emailFeedback, setEmailFeedback] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
 
@@ -72,7 +73,7 @@ export default function AdminCredentialsCard() {
     const hasPw = user.providerData?.some((p) => p?.providerId === 'password');
     if (hasPw) {
       if (!user.email) throw new Error('Current Admin email is missing.');
-      if (!passwordInput) throw new Error('Enter your current password to verify your identity.');
+      if (!passwordInput) throw new Error('Enter your current password to confirm this change.');
       const credential = EmailAuthProvider.credential(user.email, passwordInput);
       await reauthenticateWithCredential(user, credential);
       return;
@@ -159,34 +160,69 @@ export default function AdminCredentialsCard() {
       setEmailFeedback({ type: 'error', text: 'New email matches your current Admin email.' });
       return;
     }
+    if (hasPasswordProvider && !currentPasswordForEmail) {
+      setEmailFeedback({ type: 'error', text: 'Enter your current password to confirm the email change.' });
+      return;
+    }
 
     setEmailLoading(true);
     try {
       await reauthenticateCurrentAdmin(currentPasswordForEmail);
 
+      let updatedDirect = false;
       try {
-        await verifyBeforeUpdateEmail(user, cleanNextEmail);
-        setEmailFeedback({
-          type: 'success',
-          text: `Verification link sent to ${cleanNextEmail}. Click the link in that inbox to finish switching your Admin login email.`,
-        });
-      } catch (verifyErr: any) {
-        if (verifyErr?.code === 'auth/operation-not-allowed' || verifyErr?.code === 'auth/unsupported-first-factor') {
-          await updateEmail(user, cleanNextEmail);
-          await updateDoc(doc(db, 'users', user.uid), { email: cleanNextEmail }).catch(() => {});
-          await user.reload().catch(() => {});
-          setRefreshTick((t) => t + 1);
-          setEmailFeedback({
-            type: 'success',
-            text: `Admin login email updated directly to ${cleanNextEmail}!`,
+        await updateEmail(user, cleanNextEmail);
+        updatedDirect = true;
+      } catch (directErr: any) {
+        if (
+          directErr?.code === 'auth/operation-not-allowed' ||
+          directErr?.code === 'auth/unsupported-first-factor'
+        ) {
+          const token = await user.getIdToken(true);
+          const serverRes = await fetch('/api/admin/update-credentials', {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              Authorization: `Bearer ${token}`,
+            },
+            body: JSON.stringify({
+              action: 'update_email',
+              newEmail: cleanNextEmail,
+              currentPassword: currentPasswordForEmail,
+            }),
           });
+          const serverJson = await serverRes.json().catch(() => ({}));
+          if (!serverRes.ok || !serverJson?.success) {
+            throw {
+              code: serverJson?.code || 'auth/operation-not-allowed',
+              message:
+                serverJson?.error ||
+                'Direct email update is blocked by Firebase Console email protection. Disable Email enumeration protection in Firebase Auth Settings -> User actions to allow instant email changes.',
+            };
+          }
+          if (hasPasswordProvider && currentPasswordForEmail) {
+            await signInWithEmailAndPassword(auth, cleanNextEmail, currentPasswordForEmail).catch(
+              () => {}
+            );
+          }
+          updatedDirect = true;
         } else {
-          throw verifyErr;
+          throw directErr;
         }
       }
 
-      setNewEmail('');
-      setCurrentPasswordForEmail('');
+      if (updatedDirect) {
+        const activeUid = auth.currentUser?.uid || user.uid;
+        await updateDoc(doc(db, 'users', activeUid), { email: cleanNextEmail }).catch(() => {});
+        await auth.currentUser?.reload().catch(() => {});
+        setRefreshTick((t) => t + 1);
+        setEmailFeedback({
+          type: 'success',
+          text: `Admin login email updated immediately to ${cleanNextEmail}!`,
+        });
+        setNewEmail('');
+        setCurrentPasswordForEmail('');
+      }
     } catch (err: any) {
       setEmailFeedback({ type: 'error', text: mapCredentialError(err) });
     } finally {
@@ -202,7 +238,7 @@ export default function AdminCredentialsCard() {
             Admin Account &amp; Credentials
           </h3>
           <p className="text-[10px] text-neutral-500 font-semibold mt-0.5">
-            Update Primary Admin login email or password securely
+            Change Primary Admin email or password directly with password confirmation
           </p>
         </div>
         <KeyRound size={18} className="text-red-400 shrink-0" />
@@ -218,9 +254,76 @@ export default function AdminCredentialsCard() {
         </div>
         <p className="text-xs font-bold text-white truncate">{currentEmail || 'Not available'}</p>
         <p className="text-[10px] text-neutral-500 leading-relaxed">
-          Your Owner UID stays Admin automatically even if you change your email address.
+          Your Owner UID stays Admin automatically even after updating your email or password.
         </p>
       </div>
+
+      {/* Change Admin Email Directly (No Link Required) */}
+      <form onSubmit={handleChangeEmail} className="p-4 rounded-2xl bg-black/60 border border-neutral-800 space-y-3">
+        <div className="flex items-center justify-between gap-2">
+          <span className="text-xs font-black uppercase tracking-wider text-white flex items-center gap-1.5">
+            <Mail size={14} className="text-sky-400" />
+            Change Admin Email
+          </span>
+          <span className="text-[10px] font-semibold text-sky-400">Instant Update</span>
+        </div>
+
+        <input
+          type="email"
+          value={newEmail}
+          onChange={(e) => setNewEmail(e.target.value)}
+          placeholder="New Admin Email Address"
+          autoComplete="email"
+          className="w-full h-11 bg-neutral-900 border border-neutral-800 focus:border-sky-500 rounded-xl px-3.5 text-xs font-semibold text-white outline-none"
+        />
+
+        {hasPasswordProvider && (
+          <div className="relative">
+            <input
+              type={showEmailPassword ? 'text' : 'password'}
+              value={currentPasswordForEmail}
+              onChange={(e) => setCurrentPasswordForEmail(e.target.value)}
+              placeholder="Enter Current Password to Confirm"
+              autoComplete="current-password"
+              className="w-full h-11 bg-neutral-900 border border-neutral-800 focus:border-sky-500 rounded-xl pl-3.5 pr-11 text-xs font-semibold text-white outline-none"
+            />
+            <button
+              type="button"
+              onClick={() => setShowEmailPassword((prev) => !prev)}
+              aria-label={showEmailPassword ? 'Hide password' : 'Show password'}
+              className="absolute right-1 top-1/2 -translate-y-1/2 w-9 h-9 flex items-center justify-center text-neutral-400 hover:text-white"
+            >
+              {showEmailPassword ? <EyeOff size={15} /> : <Eye size={15} />}
+            </button>
+          </div>
+        )}
+
+        {emailFeedback && (
+          <div
+            className={`p-3 rounded-xl border text-xs font-semibold flex items-start gap-2 ${
+              emailFeedback.type === 'success'
+                ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-400'
+                : 'bg-red-500/10 border-red-500/30 text-red-400'
+            }`}
+          >
+            {emailFeedback.type === 'success' ? (
+              <CheckCircle2 size={15} className="shrink-0 mt-0.5" />
+            ) : (
+              <AlertCircle size={15} className="shrink-0 mt-0.5" />
+            )}
+            <span className="leading-relaxed">{emailFeedback.text}</span>
+          </div>
+        )}
+
+        <button
+          type="submit"
+          disabled={emailLoading}
+          className="w-full min-h-[44px] bg-sky-600 hover:bg-sky-500 text-white rounded-xl text-xs font-black uppercase tracking-widest flex items-center justify-center gap-2 disabled:opacity-50"
+        >
+          {emailLoading ? <Loader2 size={15} className="animate-spin" /> : <Mail size={15} />}
+          Confirm &amp; Update Email
+        </button>
+      </form>
 
       {/* Change Admin Password */}
       <form onSubmit={handleChangePassword} className="p-4 rounded-2xl bg-black/60 border border-neutral-800 space-y-3">
@@ -276,7 +379,11 @@ export default function AdminCredentialsCard() {
                 : 'bg-red-500/10 border-red-500/30 text-red-400'
             }`}
           >
-            {pwFeedback.type === 'success' ? <CheckCircle2 size={15} className="shrink-0" /> : <AlertCircle size={15} className="shrink-0" />}
+            {pwFeedback.type === 'success' ? (
+              <CheckCircle2 size={15} className="shrink-0" />
+            ) : (
+              <AlertCircle size={15} className="shrink-0" />
+            )}
             <span>{pwFeedback.text}</span>
           </div>
         )}
@@ -287,57 +394,7 @@ export default function AdminCredentialsCard() {
           className="w-full min-h-[44px] bg-amber-500 hover:bg-amber-400 text-black rounded-xl text-xs font-black uppercase tracking-widest flex items-center justify-center gap-2 disabled:opacity-50"
         >
           {pwLoading ? <Loader2 size={15} className="animate-spin" /> : <Lock size={15} />}
-          {hasPasswordProvider ? 'Update Password' : 'Set Account Password'}
-        </button>
-      </form>
-
-      {/* Change Admin Email */}
-      <form onSubmit={handleChangeEmail} className="p-4 rounded-2xl bg-black/60 border border-neutral-800 space-y-3">
-        <span className="text-xs font-black uppercase tracking-wider text-white flex items-center gap-1.5">
-          <Mail size={14} className="text-sky-400" />
-          Change Admin Email
-        </span>
-
-        <input
-          type="email"
-          value={newEmail}
-          onChange={(e) => setNewEmail(e.target.value)}
-          placeholder="New Admin Email Address"
-          autoComplete="email"
-          className="w-full h-11 bg-neutral-900 border border-neutral-800 focus:border-sky-500 rounded-xl px-3.5 text-xs font-semibold text-white outline-none"
-        />
-
-        {hasPasswordProvider && (
-          <input
-            type={showPasswords ? 'text' : 'password'}
-            value={currentPasswordForEmail}
-            onChange={(e) => setCurrentPasswordForEmail(e.target.value)}
-            placeholder="Confirm Current Password"
-            autoComplete="current-password"
-            className="w-full h-11 bg-neutral-900 border border-neutral-800 focus:border-sky-500 rounded-xl px-3.5 text-xs font-semibold text-white outline-none"
-          />
-        )}
-
-        {emailFeedback && (
-          <div
-            className={`p-3 rounded-xl border text-xs font-semibold flex items-center gap-2 ${
-              emailFeedback.type === 'success'
-                ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-400'
-                : 'bg-red-500/10 border-red-500/30 text-red-400'
-            }`}
-          >
-            {emailFeedback.type === 'success' ? <CheckCircle2 size={15} className="shrink-0" /> : <AlertCircle size={15} className="shrink-0" />}
-            <span>{emailFeedback.text}</span>
-          </div>
-        )}
-
-        <button
-          type="submit"
-          disabled={emailLoading}
-          className="w-full min-h-[44px] bg-sky-600 hover:bg-sky-500 text-white rounded-xl text-xs font-black uppercase tracking-widest flex items-center justify-center gap-2 disabled:opacity-50"
-        >
-          {emailLoading ? <Loader2 size={15} className="animate-spin" /> : <Mail size={15} />}
-          Send Verification &amp; Update Email
+          {hasPasswordProvider ? 'Confirm & Update Password' : 'Set Account Password'}
         </button>
       </form>
     </div>

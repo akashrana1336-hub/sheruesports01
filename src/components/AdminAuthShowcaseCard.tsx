@@ -161,10 +161,14 @@ export default function AdminAuthShowcaseCard() {
         updatedAt: nowMs,
       };
 
-      await setDoc(doc(db, 'appSettings', 'auth_showcase'), {
-        ...payload,
-        serverUpdatedAt: serverTimestamp(),
-      });
+      await setDoc(
+        doc(db, 'appSettings', 'auth_showcase'),
+        {
+          ...payload,
+          serverUpdatedAt: serverTimestamp(),
+        },
+        { merge: true }
+      );
 
       setForm(payload);
       updateLocalAuthShowcase(payload);

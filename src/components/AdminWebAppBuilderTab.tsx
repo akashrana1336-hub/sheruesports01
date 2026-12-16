@@ -238,14 +238,14 @@ export default function AdminWebAppBuilderTab() {
       });
       const data = await res.json();
       if (!res.ok || !data?.success) {
-        throw new Error(data?.error || 'Failed to save Direct APK configuration.');
+        throw new Error(data?.error || 'Failed to save WebView App Converter configuration.');
       }
       setConfig({ ...DEFAULT_CONFIG, ...data.config });
       setHasSavedKeystore(Boolean(data.hasSavedKeystore));
       await syncSummaryToFirestore(data.config);
       setFeedback({
         type: 'success',
-        text: 'Direct APK build settings & device permissions saved!',
+        text: 'WebView App Converter settings & permissions saved!',
       });
     } catch (err: any) {
       setFeedback({ type: 'error', text: err?.message || 'Save failed.' });
@@ -453,7 +453,7 @@ export default function AdminWebAppBuilderTab() {
       <div className="p-10 bg-neutral-900 border border-neutral-800 rounded-3xl flex flex-col items-center justify-center gap-3">
         <Loader2 size={28} className="animate-spin text-purple-400" />
         <p className="text-xs font-bold uppercase tracking-widest text-neutral-400">
-          Loading Direct APK Converter...
+          Loading WebView App Converter...
         </p>
       </div>
     );
@@ -470,15 +470,15 @@ export default function AdminWebAppBuilderTab() {
             </div>
             <div className="min-w-0">
               <h3 className="text-base font-black uppercase tracking-tight text-white">
-                Direct Android APK Converter
+                WebView App Converter
               </h3>
               <p className="text-[11px] text-neutral-400 leading-snug mt-0.5">
-                Convert directly into a standalone fullscreen Android APK with native app feel and device permissions (Notifications, Sound, Mic) — zero browser bar or GitHub needed.
+                Convert your web app URL into a signed Android WebView APK or Play Store TWA bundle with fullscreen launch and device permissions — zero GitHub needed.
               </p>
             </div>
           </div>
-          <span className="px-2.5 py-1 rounded-lg bg-emerald-500/15 border border-emerald-500/30 text-emerald-400 text-[10px] font-black uppercase tracking-wider whitespace-nowrap shrink-0">
-            Direct APK
+          <span className="px-2.5 py-1 rounded-lg bg-purple-500/15 border border-purple-500/30 text-purple-300 text-[10px] font-black uppercase tracking-wider whitespace-nowrap shrink-0">
+            WebView APK
           </span>
         </div>
 
@@ -496,7 +496,7 @@ export default function AdminWebAppBuilderTab() {
                 <p className="text-[10px] text-neutral-300 font-mono tabular-nums mt-0.5">
                   v{latestBuildInfo.appVersion} (Code {latestBuildInfo.versionCode}) •{' '}
                   {(latestBuildInfo.apkSizeBytes / (1024 * 1024)).toFixed(2)} MB •{' '}
-                  {latestBuildInfo.engine === 'webview' ? 'Direct Native App' : 'TWA Engine'}
+                  {latestBuildInfo.engine === 'webview' ? 'WebView Mode' : 'TWA Mode'}
                 </p>
               </div>
               <CheckCircle2 size={22} className="text-emerald-400 shrink-0" />
@@ -700,12 +700,12 @@ export default function AdminWebAppBuilderTab() {
         </div>
       </div>
 
-      {/* 2. App Endpoint */}
+      {/* 2. Target Website URL */}
       <div className="p-5 bg-neutral-900 border border-neutral-800 rounded-3xl space-y-3.5">
         <div className="flex items-center justify-between gap-2">
           <h4 className="text-xs font-black uppercase tracking-widest text-neutral-300 flex items-center gap-2">
             <Globe size={14} className="text-sky-400" />
-            Published Arena HTTPS Endpoint
+            Website / WebView Target URL
           </h4>
           <a
             href="/manifest.json"
@@ -713,7 +713,7 @@ export default function AdminWebAppBuilderTab() {
             rel="noopener noreferrer"
             className="text-[10px] font-bold text-sky-400 hover:text-sky-300 flex items-center gap-1 whitespace-nowrap"
           >
-            App Config <ExternalLink size={11} />
+            View Manifest <ExternalLink size={11} />
           </a>
         </div>
 
@@ -745,15 +745,15 @@ export default function AdminWebAppBuilderTab() {
         </div>
 
         <p className="text-[11px] text-neutral-400 leading-relaxed">
-          APK packages this public endpoint directly inside a clean Android container with <span className="font-mono text-neutral-200">app_mode=1</span> so players experience zero browser feel.
+          The Android WebView loads this HTTPS URL inside a clean fullscreen app shell (<span className="font-mono text-neutral-200">app_mode=1</span>) with zero browser toolbar.
         </p>
       </div>
 
-      {/* 3. Native Engine & Android Permissions */}
+      {/* 3. WebView Engine & Android Permissions */}
       <div className="p-5 bg-neutral-900 border border-neutral-800 rounded-3xl space-y-4">
         <h4 className="text-xs font-black uppercase tracking-widest text-neutral-300 flex items-center gap-2">
           <Cpu size={14} className="text-emerald-400" />
-          Native Container &amp; Device Permissions
+          App Converter Engine &amp; Permissions
         </h4>
 
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
@@ -767,13 +767,13 @@ export default function AdminWebAppBuilderTab() {
             }`}
           >
             <div className="flex items-center justify-between gap-2">
-              <span className="text-xs font-black uppercase">Direct Fullscreen APK</span>
+              <span className="text-xs font-black uppercase">WebView App</span>
               <span className="px-2 py-0.5 rounded bg-emerald-500 text-black text-[9px] font-black uppercase">
-                Native Feel
+                Recommended
               </span>
             </div>
             <p className="text-[11px] text-neutral-300 mt-1.5 leading-snug">
-              Pure Android app container — no Chrome bar, hidden browser chrome, immersive esports shell.
+              Classic Android WebView wrapper with zero Chrome bar, native splash, and fullscreen esports view.
             </p>
           </button>
 
@@ -787,13 +787,13 @@ export default function AdminWebAppBuilderTab() {
             }`}
           >
             <div className="flex items-center justify-between gap-2">
-              <span className="text-xs font-black uppercase">TWA Mode</span>
+              <span className="text-xs font-black uppercase">TWA (Chrome)</span>
               <span className="px-2 py-0.5 rounded bg-neutral-800 text-neutral-300 text-[9px] font-bold uppercase">
-                Optional
+                Play Store
               </span>
             </div>
             <p className="text-[11px] text-neutral-400 mt-1.5 leading-snug">
-              Chrome-backed Trusted Activity for external Google OAuth &amp; Play Store verification.
+              Trusted Web Activity backed by Chrome for Google sign-in &amp; Play Store AAB verification.
             </p>
           </button>
         </div>
@@ -1245,7 +1245,7 @@ export default function AdminWebAppBuilderTab() {
           className="min-h-[50px] px-5 rounded-2xl bg-neutral-900 hover:bg-neutral-800 border border-neutral-700 text-white text-xs font-black uppercase tracking-wider flex items-center justify-center gap-2 whitespace-nowrap transition-colors disabled:opacity-50"
         >
           {savingConfig ? <Loader2 size={16} className="animate-spin" /> : <Save size={16} />}
-          Save APK Settings
+          Save WebView Config
         </button>
 
         <button
@@ -1257,12 +1257,12 @@ export default function AdminWebAppBuilderTab() {
           {buildState.active ? (
             <>
               <Loader2 size={16} className="animate-spin" />
-              Converting Direct APK...
+              Building WebView APK...
             </>
           ) : (
             <>
               <RefreshCw size={16} />
-              Convert &amp; Build Direct APK
+              Convert &amp; Build APK
             </>
           )}
         </button>

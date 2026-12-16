@@ -14,6 +14,7 @@ import {
   getDocs
 } from "firebase/firestore";
 import { initializeApp, getApps, getApp, cert } from "firebase-admin/app";
+import { getAuth } from "firebase-admin/auth";
 import { getFirestore, FieldValue } from "firebase-admin/firestore";
 import cors from "cors";
 import crypto from "crypto";
@@ -1168,6 +1169,92 @@ async function startServer() {
       return res.json({ success: true, rules });
     } catch (err: any) {
       return res.status(500).json({ success: false, error: err?.message || "Failed to read firestore.rules." });
+    }
+  });
+
+  serverApp.post("/api/admin/update-credentials", async (req, res) => {
+    const adminCaller = await verifyCallerAdmin(
+      req.headers.authorization,
+      app,
+      firebaseConfig.apiKey || ""
+    );
+    if (!adminCaller) {
+      return res.status(401).json({ success: false, error: "Admin authentication required." });
+    }
+
+    const action = String(req.body?.action || "update_email").trim();
+    const newEmail = String(req.body?.newEmail || "").trim().toLowerCase();
+    const currentPassword = String(req.body?.currentPassword || "");
+
+    if (action !== "update_email") {
+      return res.status(400).json({ success: false, error: "Unsupported credential action." });
+    }
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(newEmail)) {
+      return res.status(400).json({ success: false, error: "Enter a valid new email address." });
+    }
+    if (newEmail === (adminCaller.email || "").toLowerCase()) {
+      return res.status(400).json({ success: false, error: "New email matches your current Admin email." });
+    }
+
+    // Verify current password against Firebase Auth REST API when provided
+    if (currentPassword && adminCaller.email && firebaseConfig.apiKey) {
+      try {
+        await axios.post(
+          `https://identitytoolkit.googleapis.com/v1/accounts:signInWithPassword?key=${encodeURIComponent(firebaseConfig.apiKey)}`,
+          {
+            email: adminCaller.email,
+            password: currentPassword,
+            returnSecureToken: false,
+          },
+          { headers: { "Content-Type": "application/json" }, timeout: 8000 }
+        );
+      } catch (pwErr: any) {
+        const fbMsg = String(pwErr?.response?.data?.error?.message || "");
+        if (
+          fbMsg.includes("INVALID_PASSWORD") ||
+          fbMsg.includes("INVALID_LOGIN_CREDENTIALS") ||
+          fbMsg.includes("EMAIL_NOT_FOUND")
+        ) {
+          return res.status(400).json({
+            success: false,
+            code: "auth/wrong-password",
+            error: "Current password is incorrect.",
+          });
+        }
+      }
+    }
+
+    try {
+      await getAuth(app).updateUser(adminCaller.uid, {
+        email: newEmail,
+        emailVerified: true,
+      });
+
+      if (firestore) {
+        await firestore
+          .collection("users")
+          .doc(adminCaller.uid)
+          .set({ email: newEmail }, { merge: true })
+          .catch(() => {});
+      }
+
+      return res.json({ success: true, email: newEmail });
+    } catch (err: any) {
+      const msg = String(err?.message || "");
+      const code = String(err?.code || "");
+      if (code === "auth/email-already-exists" || msg.includes("already in use")) {
+        return res.status(400).json({
+          success: false,
+          code: "auth/email-already-in-use",
+          error: "This email address is already linked to another account.",
+        });
+      }
+      return res.status(403).json({
+        success: false,
+        code: "ADMIN_IAM_UNAVAILABLE",
+        error:
+          "Firebase Console blocked direct email updates. Open Firebase Console -> Authentication -> Settings -> User actions and disable Email enumeration protection (recommended) to allow direct Email + Password changes without verification links.",
+      });
     }
   });
 

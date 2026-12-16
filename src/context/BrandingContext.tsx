@@ -390,8 +390,8 @@ function readCachedConfig(): CachedAppConfig {
   return DEFAULT_CONFIG;
 }
 
-const shrinkDataUriForCache = (val: string) =>
-  typeof val === 'string' && val.startsWith('data:') && val.length > 25000 ? '' : val;
+const shrinkDataUriForCache = (val: string, limit = 25000) =>
+  typeof val === 'string' && val.startsWith('data:') && val.length > limit ? '' : val;
 
 function writeCachedConfig(config: CachedAppConfig) {
   try {
@@ -399,7 +399,7 @@ function writeCachedConfig(config: CachedAppConfig) {
       ...config,
       branding: {
         ...config.branding,
-        logoUrl: shrinkDataUriForCache(config.branding.logoUrl) || DEFAULT_APP_LOGO,
+        logoUrl: shrinkDataUriForCache(config.branding.logoUrl, 210000) || DEFAULT_APP_LOGO,
       },
       loginPopup: {
         ...config.loginPopup,
@@ -625,15 +625,45 @@ export function BrandingProvider({ children }: { children: React.ReactNode }) {
     document.title = `${config.branding.appName} - Free Fire Esports`;
   }, [config.branding.appName]);
 
-  // Fetch public pre-login Splash & Login/Register Showcase config even before auth
+  useEffect(() => {
+    const nextIcon = config.branding.logoUrl || DEFAULT_APP_LOGO;
+    const iconSelectors = ['link[rel="icon"]', 'link[rel="shortcut icon"]', 'link[rel="apple-touch-icon"]'];
+    iconSelectors.forEach((selector) => {
+      const el = document.querySelector<HTMLLinkElement>(selector);
+      if (el && el.href !== nextIcon) {
+        el.href = nextIcon;
+      }
+    });
+  }, [config.branding.logoUrl]);
+
+  // Fetch public pre-login Splash, App Icon/Name & Login/Register Showcase config even before auth
   useEffect(() => {
     let active = true;
     getDoc(doc(db, 'appSettings', 'auth_showcase'))
       .then((snap) => {
         if (!active || !snap.exists()) return;
-        const sanitized = sanitizeAuthShowcase(snap.data());
+        const raw = snap.data() as any;
+        const sanitized = sanitizeAuthShowcase(raw);
+        const publicBranding = raw?.branding;
         setConfig((prev) => {
-          const next: CachedAppConfig = { ...prev, authShowcase: sanitized };
+          const nextBranding: AppBranding =
+            publicBranding && (typeof publicBranding.appName === 'string' || typeof publicBranding.logoUrl === 'string')
+              ? {
+                  appName:
+                    typeof publicBranding.appName === 'string' && publicBranding.appName.trim()
+                      ? publicBranding.appName.trim()
+                      : prev.branding.appName,
+                  logoUrl:
+                    typeof publicBranding.logoUrl === 'string' && publicBranding.logoUrl.trim()
+                      ? publicBranding.logoUrl.trim()
+                      : prev.branding.logoUrl,
+                }
+              : prev.branding;
+          const next: CachedAppConfig = {
+            ...prev,
+            branding: nextBranding,
+            authShowcase: sanitized,
+          };
           writeCachedConfig(next);
           return next;
         });
@@ -842,9 +872,28 @@ export function BrandingProvider({ children }: { children: React.ReactNode }) {
         doc(db, 'appSettings', 'auth_showcase'),
         (snap) => {
           if (!snap.exists()) return;
-          const sanitized = sanitizeAuthShowcase(snap.data());
+          const raw = snap.data() as any;
+          const sanitized = sanitizeAuthShowcase(raw);
+          const publicBranding = raw?.branding;
           setConfig((prev) => {
-            const next: CachedAppConfig = { ...prev, authShowcase: sanitized };
+            const nextBranding: AppBranding =
+              publicBranding && (typeof publicBranding.appName === 'string' || typeof publicBranding.logoUrl === 'string')
+                ? {
+                    appName:
+                      typeof publicBranding.appName === 'string' && publicBranding.appName.trim()
+                        ? publicBranding.appName.trim()
+                        : prev.branding.appName,
+                    logoUrl:
+                      typeof publicBranding.logoUrl === 'string' && publicBranding.logoUrl.trim()
+                        ? publicBranding.logoUrl.trim()
+                        : prev.branding.logoUrl,
+                  }
+                : prev.branding;
+            const next: CachedAppConfig = {
+              ...prev,
+              branding: nextBranding,
+              authShowcase: sanitized,
+            };
             writeCachedConfig(next);
             return next;
           });

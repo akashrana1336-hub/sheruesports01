@@ -74,7 +74,7 @@ enum AdminTab {
   BANNERS = 'banners',
   PAYMENT = 'payment',
   IP_SECURITY = 'ip security',
-  WEBAPP_BUILDER = 'direct apk'
+  WEBAPP_BUILDER = 'webapp builder'
 }
 
 // Built-in rule presets for various game modes and sections
@@ -698,21 +698,36 @@ export default function AdminPage({ onPageChange, staffProfile, isStaffRoute }: 
     setIsProcessing(true);
     setBrandingFeedback(null);
     try {
-      await setDoc(
-        doc(db, 'appSettings', 'referral_support'),
-        {
-          branding: {
-            appName: cleanName,
-            logoUrl: cleanLogo,
-            updatedAt: serverTimestamp(),
+      const nowMs = Date.now();
+      await Promise.all([
+        setDoc(
+          doc(db, 'appSettings', 'referral_support'),
+          {
+            branding: {
+              appName: cleanName,
+              logoUrl: cleanLogo,
+              updatedAt: serverTimestamp(),
+              updatedAtMs: nowMs,
+            },
           },
-        },
-        { merge: true }
-      );
+          { merge: true }
+        ),
+        setDoc(
+          doc(db, 'appSettings', 'auth_showcase'),
+          {
+            branding: {
+              appName: cleanName,
+              logoUrl: cleanLogo,
+              updatedAtMs: nowMs,
+            },
+          },
+          { merge: true }
+        ),
+      ]);
       setBrandingName(cleanName);
       setBrandingLogo(cleanLogo);
       updateLocalBranding({ appName: cleanName, logoUrl: cleanLogo });
-      setBrandingFeedback({ type: 'success', text: 'App name and logo updated across the app!' });
+      setBrandingFeedback({ type: 'success', text: 'App name and logo updated across Splash, Login, Signup & App!' });
     } catch (e: any) {
       console.error('Failed to save branding:', e);
       setBrandingFeedback({ type: 'error', text: e?.message || 'Failed to save app branding.' });

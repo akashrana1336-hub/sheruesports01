@@ -1016,14 +1016,33 @@ export default function Auth({ onLogin, externalError }: AuthProps) {
         </h1>
 
         <div className="w-11 shrink-0 flex items-center justify-end pr-2">
-          <div className="w-7 h-7 rounded-lg bg-[#141926] border border-amber-500/30 p-0.5 overflow-hidden">
+          <div key={logoUrl} className="w-8 h-8 rounded-lg bg-[#141926] border border-amber-500/30 p-0.5 overflow-hidden">
             <SafeImage src={logoUrl} alt={appName} className="w-full h-full object-contain rounded" />
           </div>
         </div>
       </header>
 
       {/* Scrollable Form Container */}
-      <div className="flex-1 px-5 pt-6 pb-8 max-w-md w-full mx-auto flex flex-col">
+      <div className="flex-1 px-5 pt-5 pb-8 max-w-md w-full mx-auto flex flex-col">
+        {/* Brand Identity Lockup (Always reflects Admin App Icon & App Name) */}
+        <div className="flex flex-col items-center text-center mb-6">
+          <div key={`auth-hero-${logoUrl}`} className="w-16 h-16 rounded-2xl bg-[#111622] border border-amber-500/35 p-1.5 shadow-[0_10px_28px_rgba(0,0,0,0.55)] overflow-hidden mb-2.5">
+            <SafeImage
+              src={logoUrl}
+              alt={appName}
+              className="w-full h-full object-contain rounded-xl"
+            />
+          </div>
+          <h2 className="font-display text-lg font-extrabold tracking-tight text-white">
+            {appName}
+          </h2>
+          <p className="text-xs text-zinc-400 mt-0.5">
+            {isLogin
+              ? 'Sign in with your player email and password'
+              : 'Create your account to enter daily tournaments'}
+          </p>
+        </div>
+
         {/* Global Error / Success Feedback */}
         {(errors.general || externalError) && !ipBlockedInfo && (
           <motion.div
