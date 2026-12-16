@@ -6,6 +6,8 @@ import { initializeApp as initializeFrontendApp } from "firebase/app";
 import { 
   getFirestore as getFrontendFirestore, 
   collection, 
+  doc,
+  getDoc,
   query, 
   where, 
   getDocs
@@ -202,8 +204,20 @@ async function startServer() {
     return res.status(200).json(buildDynamicManifestJson(cfg));
   });
 
-  serverApp.get("/.well-known/assetlinks.json", (_req, res) => {
+  serverApp.get("/.well-known/assetlinks.json", async (_req, res) => {
     const cfg = loadWebAppConfig();
+    if (!cfg.sha256Fingerprint && !cfg.lastBuild?.sha256Fingerprint) {
+      try {
+        const snap = await getDoc(doc(frontendFirestore, "appSettings", "webapp_config"));
+        if (snap.exists()) {
+          const remote = snap.data() as any;
+          if (remote?.packageId) cfg.packageId = String(remote.packageId);
+          if (remote?.sha256Fingerprint) cfg.sha256Fingerprint = String(remote.sha256Fingerprint);
+        }
+      } catch {
+        // Ignore non-fatal Firestore fallback errors
+      }
+    }
     res.setHeader("Content-Type", "application/json; charset=utf-8");
     res.setHeader("Cache-Control", "no-cache, max-age=0");
     return res.status(200).json(buildDynamicAssetLinksJson(cfg));
@@ -1029,26 +1043,73 @@ async function startServer() {
   // ============================================================================
   // Admin Zero-GitHub WebApp & Android APK Builder Endpoints
   // ============================================================================
-  serverApp.get("/api/webapp/latest", (_req, res) => {
+  serverApp.get("/api/webapp/latest", async (_req, res) => {
     const cfg = loadWebAppConfig();
     const last = cfg.lastBuild;
-    if (!cfg.publishToUsers || !last?.apkFileName) {
-      return res.json({ hasApk: false });
+    if (cfg.publishToUsers && last?.apkFileName) {
+      const safePath = resolveBuildArtifactPath(last.apkFileName);
+      if (safePath && fs.existsSync(safePath)) {
+        return res.json({
+          hasApk: true,
+          apkDownloadUrl: `/api/webapp/download/${encodeURIComponent(last.apkFileName)}`,
+          hostedApkUrl: cfg.hostedApkUrl || null,
+          apkFileName: last.apkFileName,
+          appName: cfg.appName,
+          versionName: last.appVersion,
+          versionCode: last.versionCode,
+          apkSizeBytes: last.apkSizeBytes,
+          builtAt: last.builtAt,
+          engine: last.engine,
+          packageId: cfg.packageId,
+        });
+      }
     }
-    const safePath = resolveBuildArtifactPath(last.apkFileName);
-    if (!safePath || !fs.existsSync(safePath)) {
-      return res.json({ hasApk: false });
+
+    if (cfg.publishToUsers && cfg.hostedApkUrl) {
+      return res.json({
+        hasApk: true,
+        apkDownloadUrl: cfg.hostedApkUrl,
+        apkFileName: `${cfg.shortName.toLowerCase().replace(/[^a-z0-9]+/g, "-") || "sheruesports"}-v${cfg.versionName}.apk`,
+        appName: cfg.appName,
+        versionName: cfg.versionName,
+        versionCode: cfg.versionCode,
+        apkSizeBytes: 0,
+        builtAt: cfg.updatedAt,
+        engine: cfg.engine,
+        packageId: cfg.packageId,
+      });
     }
+
+    try {
+      const snap = await getDoc(doc(frontendFirestore, "appSettings", "webapp_config"));
+      if (snap.exists()) {
+        const remote = snap.data() as any;
+        const canPublish = remote?.publishToUsers !== false;
+        const remoteHosted = typeof remote?.hostedApkUrl === "string" ? remote.hostedApkUrl.trim() : "";
+        if (canPublish && remoteHosted && remoteHosted.startsWith("https://")) {
+          return res.json({
+            hasApk: true,
+            apkDownloadUrl: remoteHosted,
+            apkFileName: remote?.lastBuild?.apkFileName || `${(remote?.shortName || cfg.shortName).toLowerCase()}-v${remote?.versionName || cfg.versionName}.apk`,
+            appName: remote?.appName || cfg.appName,
+            versionName: remote?.lastBuild?.appVersion || remote?.versionName || cfg.versionName,
+            versionCode: Number(remote?.lastBuild?.versionCode || remote?.versionCode || cfg.versionCode),
+            apkSizeBytes: Number(remote?.lastBuild?.apkSizeBytes || 0),
+            builtAt: Number(remote?.lastBuild?.builtAt || remote?.updatedAt || Date.now()),
+            engine: remote?.engine || cfg.engine,
+            packageId: remote?.packageId || cfg.packageId,
+          });
+        }
+      }
+    } catch {
+      // Ignore fallback read errors
+    }
+
     return res.json({
-      hasApk: true,
-      apkDownloadUrl: `/api/webapp/download/${encodeURIComponent(last.apkFileName)}`,
-      apkFileName: last.apkFileName,
+      hasApk: false,
       appName: cfg.appName,
-      versionName: last.appVersion,
-      versionCode: last.versionCode,
-      apkSizeBytes: last.apkSizeBytes,
-      builtAt: last.builtAt,
-      engine: last.engine,
+      versionName: cfg.versionName,
+      packageId: cfg.packageId,
     });
   });
 
@@ -1250,13 +1311,99 @@ async function startServer() {
 
   // Vite middleware for development
   if (process.env.NODE_ENV !== "production") {
+    const hmrEnabled = process.env.ENABLE_HMR === "true" && process.env.DISABLE_HMR !== "true";
+
     serverApp.get("/sw.js", (_req, res) => {
       res.setHeader("Content-Type", "application/javascript; charset=utf-8");
       res.setHeader("Cache-Control", "no-cache");
       return res.status(200).send("importScripts('/dev-sw.js?dev-sw');\n");
     });
+
+    if (!hmrEnabled) {
+      serverApp.get("/@vite/client", (_req, res) => {
+        res.setHeader("Content-Type", "application/javascript; charset=utf-8");
+        res.setHeader("Cache-Control", "no-cache");
+        return res.status(200).send(`
+const sheetsMap = new Map();
+if (typeof document !== "undefined") {
+  document.querySelectorAll("style[data-vite-dev-id]").forEach((el) => {
+    sheetsMap.set(el.getAttribute("data-vite-dev-id"), el);
+  });
+}
+const cspNonce = typeof document !== "undefined" ? document.querySelector("meta[property=csp-nonce]")?.nonce : undefined;
+let lastInsertedStyle;
+export function updateStyle(id, content) {
+  if (typeof document === "undefined") return;
+  let style = sheetsMap.get(id);
+  if (!style) {
+    style = document.createElement("style");
+    style.setAttribute("type", "text/css");
+    style.setAttribute("data-vite-dev-id", id);
+    style.textContent = content;
+    if (cspNonce) style.setAttribute("nonce", cspNonce);
+    if (!lastInsertedStyle) {
+      document.head.appendChild(style);
+      setTimeout(() => { lastInsertedStyle = undefined; }, 0);
+    } else {
+      lastInsertedStyle.insertAdjacentElement("afterend", style);
+    }
+    lastInsertedStyle = style;
+  } else {
+    style.textContent = content;
+  }
+  sheetsMap.set(id, style);
+}
+export function removeStyle(id) {
+  if (typeof document === "undefined") return;
+  const style = sheetsMap.get(id);
+  if (style) {
+    style.remove();
+    sheetsMap.delete(id);
+  }
+}
+export function createHotContext() {
+  const noop = () => {};
+  return {
+    data: {},
+    accept: noop,
+    acceptExports: noop,
+    dispose: noop,
+    prune: noop,
+    invalidate: noop,
+    decline: noop,
+    on: noop,
+    off: noop,
+    send: noop,
+  };
+}
+export function injectQuery(url, queryToInject) {
+  if (url[0] !== "." && url[0] !== "/") return url;
+  const pathname = url.replace(/[?#].*$/, "");
+  const { search, hash } = new URL(url, "http://vite.dev");
+  return pathname + "?" + queryToInject + (search ? "&" + search.slice(1) : "") + (hash || "");
+}
+export class ErrorOverlay extends (typeof HTMLElement !== "undefined" ? HTMLElement : Object) {
+  constructor(err) {
+    super();
+    if (err && console) console.error("[vite]", err);
+  }
+  close() {
+    if (typeof this.remove === "function") this.remove();
+  }
+}
+if (typeof customElements !== "undefined" && !customElements.get("vite-error-overlay")) {
+  customElements.define("vite-error-overlay", ErrorOverlay);
+}
+`);
+      });
+    }
+
     const vite = await createViteServer({
-      server: { middlewareMode: true },
+      server: {
+        middlewareMode: true,
+        hmr: hmrEnabled,
+        ws: hmrEnabled ? undefined : false,
+      },
       appType: "spa",
     });
     serverApp.use(vite.middlewares);

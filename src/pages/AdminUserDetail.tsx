@@ -1,7 +1,7 @@
 import { useState, useEffect } from 'react';
 import { motion } from 'motion/react';
 import { useParams } from 'react-router-dom';
-import { Page, User, Transaction, Wallet } from '../types';
+import { Page, StaffMember, User, Transaction, Wallet } from '../types';
 import { db, auth, handleFirestoreError, OperationType } from '../lib/firebase';
 import {
   doc,
@@ -45,10 +45,17 @@ import { notifyWithdrawalOutcome, notifyAdminWalletUpdate } from '../utils/notif
 
 interface AdminUserDetailProps {
   onPageChange: (page: Page, id?: string) => void;
+  staffProfile?: StaffMember | null;
 }
 
-export default function AdminUserDetail({ onPageChange }: AdminUserDetailProps) {
+export default function AdminUserDetail({ onPageChange, staffProfile }: AdminUserDetailProps) {
   const { id: userId } = useParams();
+  const uid = auth.currentUser?.uid;
+  const email = (auth.currentUser?.email || '').toLowerCase();
+  const isOwnerAdmin = uid === 'GPKoi6Urg4gAHDsqyH4ohwrtgCn1' || email === 'akashrana1736@gmail.com';
+  const canManageUsers = isOwnerAdmin || Boolean(staffProfile?.isActive && staffProfile?.permissions?.manageUsers);
+  const canManageWithdrawals = isOwnerAdmin || Boolean(staffProfile?.isActive && staffProfile?.permissions?.manageWithdrawals);
+  const backTargetPage = isOwnerAdmin ? Page.ADMIN : Page.STAFF;
   const [userData, setUserData] = useState<User | null>(null);
   const [transactions, setTransactions] = useState<Transaction[]>([]);
   const [joinedMatches, setJoinedMatches] = useState<any[]>([]);
@@ -182,7 +189,7 @@ export default function AdminUserDetail({ onPageChange }: AdminUserDetailProps) 
   };
 
   const handleDeleteUser = () => {
-    if (!userData || !userId) return;
+    if (!userData || !userId || !isOwnerAdmin) return;
     if (userId === auth.currentUser?.uid || userData.isAdmin) {
       setActionFeedback({ type: 'error', text: 'Admin accounts cannot be deleted.' });
       return;
@@ -196,7 +203,7 @@ export default function AdminUserDetail({ onPageChange }: AdminUserDetailProps) 
         setActionBusy(true);
         try {
           await deleteDoc(doc(db, 'users', userId));
-          onPageChange(Page.ADMIN);
+          onPageChange(backTargetPage);
         } catch (error: any) {
           setActionFeedback({ type: 'error', text: error?.message || 'Failed to delete user.' });
           handleFirestoreError(error, OperationType.DELETE, `users/${userId}`);
@@ -367,11 +374,25 @@ export default function AdminUserDetail({ onPageChange }: AdminUserDetailProps) 
     );
   }
 
+  if (!canManageUsers && !canManageWithdrawals) {
+    return (
+      <div className="pt-24 px-4 text-center">
+        <p className="text-neutral-400 text-sm">You do not have permission to view player management details.</p>
+        <button
+          onClick={() => onPageChange(staffProfile?.isActive ? Page.STAFF : Page.HOME)}
+          className="mt-4 px-4 py-2 rounded-xl bg-purple-600 text-white text-xs font-bold"
+        >
+          Go Back
+        </button>
+      </div>
+    );
+  }
+
   if (!userData) {
     return (
       <div className="pt-24 px-4 text-center">
         <p className="text-neutral-500">User not found</p>
-        <button onClick={() => onPageChange(Page.ADMIN)} className="mt-4 text-primary text-xs font-black uppercase">
+        <button onClick={() => onPageChange(backTargetPage)} className="mt-4 text-primary text-xs font-black uppercase">
           Go Back
         </button>
       </div>
@@ -389,18 +410,20 @@ export default function AdminUserDetail({ onPageChange }: AdminUserDetailProps) 
       <div className="flex items-center justify-between gap-4 mb-6">
         <div className="flex items-center gap-3">
           <button
-            onClick={() => onPageChange(Page.ADMIN)}
+            onClick={() => onPageChange(backTargetPage)}
             className="min-h-[44px] min-w-[44px] flex items-center justify-center bg-neutral-900 rounded-xl text-neutral-400 hover:text-white transition-colors"
           >
             <ChevronLeft size={20} />
           </button>
           <div>
             <h1 className="text-xl font-black text-white italic">User Profile</h1>
-            <p className="text-[10px] font-black uppercase tracking-widest text-neutral-500">Management Panel</p>
+            <p className="text-[10px] font-black uppercase tracking-widest text-neutral-500">
+              {isOwnerAdmin ? 'Management Panel' : 'Staff Moderation'}
+            </p>
           </div>
         </div>
 
-        {!isSelfOrAdmin && (
+        {isOwnerAdmin && !isSelfOrAdmin && (
           <button
             type="button"
             onClick={handleDeleteUser}
@@ -431,7 +454,7 @@ export default function AdminUserDetail({ onPageChange }: AdminUserDetailProps) 
             </div>
           </div>
 
-          {!isSelfOrAdmin && (
+          {canManageUsers && !isSelfOrAdmin && (
             <button
               onClick={handleToggleBan}
               className={`min-h-[42px] px-3.5 py-2 rounded-xl border text-[11px] font-black uppercase tracking-wider flex items-center gap-1.5 transition-all shrink-0 ${
@@ -485,46 +508,48 @@ export default function AdminUserDetail({ onPageChange }: AdminUserDetailProps) 
             </span>
           </button>
 
-          <div className="flex items-center justify-between gap-2 p-3 bg-white/5 rounded-2xl border border-white/5">
-            <div className="min-w-0">
-              <p className="text-[9px] font-black uppercase text-neutral-500 tracking-wider">Registration IP / Network</p>
-              <p className="text-xs font-mono font-bold text-white truncate">
-                {userData.registrationIp || userData.lastIp || 'Not recorded yet'}
-              </p>
-              {ipSlotNote && (
-                <p className="text-[10px] text-emerald-400 font-semibold mt-0.5">{ipSlotNote}</p>
+          {isOwnerAdmin && (
+            <div className="flex items-center justify-between gap-2 p-3 bg-white/5 rounded-2xl border border-white/5">
+              <div className="min-w-0">
+                <p className="text-[9px] font-black uppercase text-neutral-500 tracking-wider">Registration IP / Network</p>
+                <p className="text-xs font-mono font-bold text-white truncate">
+                  {userData.registrationIp || userData.lastIp || 'Not recorded yet'}
+                </p>
+                {ipSlotNote && (
+                  <p className="text-[10px] text-emerald-400 font-semibold mt-0.5">{ipSlotNote}</p>
+                )}
+              </div>
+              {userData.ipDocId && (
+                <button
+                  type="button"
+                  disabled={actionBusy}
+                  onClick={async () => {
+                    if (!userData.ipDocId) return;
+                    setActionBusy(true);
+                    try {
+                      await setDoc(
+                        doc(db, 'ipLimits', userData.ipDocId),
+                        {
+                          extraSlotsApproved: increment(1),
+                          pendingRequest: 'approved',
+                          updatedAt: serverTimestamp(),
+                        },
+                        { merge: true }
+                      );
+                      setIpSlotNote('+1 extra account slot granted for this IP.');
+                    } catch {
+                      setIpSlotNote('Could not update IP limit.');
+                    } finally {
+                      setActionBusy(false);
+                    }
+                  }}
+                  className="px-2.5 py-1.5 rounded-lg bg-purple-600/20 hover:bg-purple-600/30 border border-purple-500/30 text-purple-300 text-[10px] font-black uppercase tracking-wider shrink-0"
+                >
+                  +1 IP Slot
+                </button>
               )}
             </div>
-            {userData.ipDocId && (
-              <button
-                type="button"
-                disabled={actionBusy}
-                onClick={async () => {
-                  if (!userData.ipDocId) return;
-                  setActionBusy(true);
-                  try {
-                    await setDoc(
-                      doc(db, 'ipLimits', userData.ipDocId),
-                      {
-                        extraSlotsApproved: increment(1),
-                        pendingRequest: 'approved',
-                        updatedAt: serverTimestamp(),
-                      },
-                      { merge: true }
-                    );
-                    setIpSlotNote('+1 extra account slot granted for this IP.');
-                  } catch {
-                    setIpSlotNote('Could not update IP limit.');
-                  } finally {
-                    setActionBusy(false);
-                  }
-                }}
-                className="px-2.5 py-1.5 rounded-lg bg-purple-600/20 hover:bg-purple-600/30 border border-purple-500/30 text-purple-300 text-[10px] font-black uppercase tracking-wider shrink-0"
-              >
-                +1 IP Slot
-              </button>
-            )}
-          </div>
+          )}
         </div>
       </div>
 
@@ -619,22 +644,24 @@ export default function AdminUserDetail({ onPageChange }: AdminUserDetailProps) 
                 <p className="text-base font-black text-white italic tabular-nums">₹{(userData.wallet?.[type] || 0).toLocaleString()}</p>
               </div>
             </div>
-            <div className="flex gap-2">
-              <button
-                onClick={() => setBalanceModal({ open: true, type: 'deduct', walletType: type })}
-                className="min-h-[40px] min-w-[40px] flex items-center justify-center bg-red-500/10 text-red-500 rounded-xl hover:bg-red-500/20 transition-colors"
-                title={`Deduct from ${type}`}
-              >
-                <Minus size={18} />
-              </button>
-              <button
-                onClick={() => setBalanceModal({ open: true, type: 'add', walletType: type })}
-                className="min-h-[40px] min-w-[40px] flex items-center justify-center bg-emerald-500/10 text-emerald-500 rounded-xl hover:bg-emerald-500/20 transition-colors"
-                title={`Add to ${type}`}
-              >
-                <Plus size={18} />
-              </button>
-            </div>
+            {canManageUsers && !isSelfOrAdmin && (
+              <div className="flex gap-2">
+                <button
+                  onClick={() => setBalanceModal({ open: true, type: 'deduct', walletType: type })}
+                  className="min-h-[40px] min-w-[40px] flex items-center justify-center bg-red-500/10 text-red-500 rounded-xl hover:bg-red-500/20 transition-colors"
+                  title={`Deduct from ${type}`}
+                >
+                  <Minus size={18} />
+                </button>
+                <button
+                  onClick={() => setBalanceModal({ open: true, type: 'add', walletType: type })}
+                  className="min-h-[40px] min-w-[40px] flex items-center justify-center bg-emerald-500/10 text-emerald-500 rounded-xl hover:bg-emerald-500/20 transition-colors"
+                  title={`Add to ${type}`}
+                >
+                  <Plus size={18} />
+                </button>
+              </div>
+            )}
           </div>
         ))}
       </div>

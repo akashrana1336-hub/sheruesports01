@@ -403,7 +403,7 @@ export default function GlobalNotificationListener({
             >
               <div className="flex items-center gap-3 min-w-0">
                 <div className="w-10 h-10 rounded-2xl bg-gradient-to-tr from-purple-600 to-indigo-600 flex items-center justify-center text-white shrink-0 shadow-lg shadow-purple-900/50">
-                  <Smartphone size={20} className="animate-pulse" />
+                  <Smartphone size={20} />
                 </div>
                 <div className="min-w-0">
                   <h4 className="text-xs font-black text-white uppercase tracking-tight truncate">
@@ -462,7 +462,6 @@ export default function GlobalNotificationListener({
                         <span className={`text-[9px] font-black uppercase tracking-wider ${meta.labelClass}`}>
                           {meta.label}
                         </span>
-                        <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />
                       </div>
                       <h4 className="text-xs font-black text-white truncate leading-tight mt-0.5">
                         {activePopup.title}

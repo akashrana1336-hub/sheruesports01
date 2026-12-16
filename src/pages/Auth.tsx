@@ -29,6 +29,7 @@ import {
 import { doc, setDoc, serverTimestamp } from 'firebase/firestore';
 import { getUserReferralCode } from '../utils/formatBalance';
 import { PWAInstallButton } from '../components/PWAInstallButton';
+import { usePWAInstall } from '../hooks/usePWAInstall';
 
 interface AuthProps {
   onLogin: () => void;
@@ -109,6 +110,7 @@ export default function Auth({ onLogin, externalError }: AuthProps) {
   const [successMsg, setSuccessMsg] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [isApkWebView] = useState<boolean>(() => detectEmbeddedWebView());
+  const { isInstalled: isPwaInstalled, isAppMode } = usePWAInstall();
   const emailInputRef = React.useRef<HTMLInputElement>(null);
 
   // Form State
@@ -1093,8 +1095,8 @@ export default function Auth({ onLogin, externalError }: AuthProps) {
           </div>
         </motion.div>
 
-        {!isApkWebView && (
-          <div className="mt-4">
+        {!isApkWebView && !isPwaInstalled && !isAppMode && (
+          <div className="mt-4" data-web-only="true">
             <PWAInstallButton />
           </div>
         )}

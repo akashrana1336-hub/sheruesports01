@@ -11,10 +11,11 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({
   variant = 'full',
   className = '',
 }) => {
-  const { isInstallable, isInstalled, isIOS, install } = usePWAInstall();
+  const { isInstallable, isInstalled, isAppMode, isIOS, install } = usePWAInstall();
   const [showGuide, setShowGuide] = useState(false);
 
-  if (isInstalled) {
+  // Completely hide browser/install UI whenever running inside installed app, TWA, or APK wrapper
+  if (isInstalled || isAppMode) {
     return null;
   }
 
@@ -36,12 +37,12 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({
         onClick={handleClick}
         className={
           variant === 'pill'
-            ? `inline-flex items-center gap-1.5 rounded-xl bg-gradient-to-r from-amber-500 to-orange-500 px-3 py-1.5 text-[11px] font-black uppercase tracking-wider text-black shadow-md active:scale-95 transition-all ${className}`
+            ? `inline-flex items-center gap-1.5 rounded-xl bg-gradient-to-r from-amber-500 to-orange-500 px-3 py-1.5 text-[11px] font-black uppercase tracking-wider text-black shadow-md active:scale-95 transition-all whitespace-nowrap shrink-0 ${className}`
             : `w-full min-h-[46px] px-4 rounded-xl bg-gradient-to-r from-amber-500 to-orange-500 hover:brightness-110 text-black text-xs font-black uppercase tracking-wider flex items-center justify-center gap-2 shadow-lg shadow-amber-500/20 active:scale-[0.98] transition-all ${className}`
         }
       >
         {isInstallable ? <Download size={15} /> : <Smartphone size={15} />}
-        <span>{isInstallable ? 'Install Web App' : isIOS ? 'Add to Home Screen' : 'Install as App'}</span>
+        <span>{isInstallable ? 'Install Mobile App' : isIOS ? 'Add to Home Screen' : 'Install Official App'}</span>
       </button>
 
       {showGuide && (
@@ -55,7 +56,7 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({
           >
             <div className="flex items-center justify-between">
               <h3 className="text-sm font-black uppercase tracking-wider text-amber-400">
-                {isIOS ? 'Install on iPhone / iPad' : 'Install Web App'}
+                {isIOS ? 'Install on iPhone / iPad' : 'Install Official App'}
               </h3>
               <button
                 type="button"
@@ -75,14 +76,14 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({
                   Scroll down and tap <span className="font-bold text-white">Add to Home Screen</span>.
                 </li>
                 <li>
-                  Tap <span className="font-bold text-amber-400">Add</span> to launch like a native app with zero errors.
+                  Tap <span className="font-bold text-amber-400">Add</span> to launch full-screen with instant match alerts.
                 </li>
               </ol>
             ) : (
               <ol className="space-y-2 text-xs text-slate-300 leading-relaxed list-decimal list-inside">
-                <li>Open your browser menu (<span className="font-bold text-white">⋮</span> in Chrome/Edge).</li>
+                <li>Open your browser menu (<span className="font-bold text-white">⋮</span> in Chrome or Edge).</li>
                 <li>Tap <span className="font-bold text-white">Install app</span> or <span className="font-bold text-white">Add to Home screen</span>.</li>
-                <li>Confirm <span className="font-bold text-amber-400">Install</span> — Google Login and notifications work natively with no WebView errors.</li>
+                <li>Confirm <span className="font-bold text-amber-400">Install</span> for full-screen native launch, Google Login, and live alerts.</li>
               </ol>
             )}
 
@@ -120,7 +121,6 @@ export function OfflineIndicator() {
 
   return (
     <div className="fixed bottom-20 left-1/2 -translate-x-1/2 z-[70] flex items-center gap-2 rounded-xl bg-amber-500 px-3.5 py-1.5 text-[11px] font-black uppercase tracking-wider text-black shadow-lg">
-      <span className="h-2 w-2 rounded-full bg-black animate-pulse" />
       <span>Offline Mode — Reconnecting</span>
     </div>
   );

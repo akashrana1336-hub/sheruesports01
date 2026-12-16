@@ -20,6 +20,14 @@
     -webkit-tap-highlight-color: transparent;
     touch-action: manipulation;
   }
+  html.sheru-app-mode,
+  body.sheru-app-mode {
+    overscroll-behavior: none;
+    -webkit-touch-callout: none;
+  }
+  body.sheru-app-mode [data-web-only="true"] {
+    display: none !important;
+  }
   body {
     @apply bg-background text-white font-sans selection:bg-purple-500/30 antialiased tracking-tight;
     overscroll-behavior-y: contain;

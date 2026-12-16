@@ -241,9 +241,14 @@ export default function ReferralPage({ user, onPageChange }: ReferralPageProps) 
           <div className="bg-black/35 border border-white/10 rounded-xl p-2.5 flex items-center justify-between gap-2">
             <div className="min-w-0 flex items-center gap-2">
               <LinkIcon size={14} className="text-amber-300 shrink-0" />
-              <span className="text-[11px] font-semibold text-zinc-200 truncate">
-                {referralLink}
-              </span>
+              <div className="min-w-0">
+                <span className="text-[11px] font-semibold text-zinc-200 truncate block">
+                  {referralLink}
+                </span>
+                <span className="text-[9px] text-purple-200/80 block">
+                  Opens official App Download website with latest APK &amp; auto-applied bonus
+                </span>
+              </div>
             </div>
             <button
               type="button"

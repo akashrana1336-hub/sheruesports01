@@ -20,7 +20,8 @@ export enum Page {
   LEADERBOARD = 'leaderboard',
   MATCH_DETAILS = 'match_details',
   GIFT_CARD = 'gift_card',
-  RULES = 'rules'
+  RULES = 'rules',
+  STAFF = 'staff'
 }
 
 export interface Game {
@@ -62,7 +63,43 @@ export interface Tournament {
   status?: 'upcoming' | 'ongoing' | 'completed' | 'cancelled' | 'active'; // Included active for backward compatibility
   description?: string;
   rules?: string[] | string;
+  autoRepeatEnabled?: boolean;
+  autoRepeatScheduleId?: string;
+  autoRepeatIntervalDays?: number;
+  sourceMatchId?: string;
   createdAt?: any;
+}
+
+export interface AutoMatchSchedule {
+  id: string;
+  title: string;
+  gameId: string;
+  gameName?: string;
+  modeDocId?: string;
+  modeId?: string;
+  mode: string;
+  section: string;
+  map: string;
+  image?: string;
+  entryFee: number;
+  prize: string;
+  prizePool: number;
+  maxPlayers: number;
+  totalSlots: number;
+  prizeType?: 'perKill' | 'survival';
+  perKillAmount?: number;
+  winnersCount?: number;
+  prizeDistribution?: Record<number, number>;
+  positionWinnersCount?: number;
+  positionPrizeDistribution?: Record<number, number>;
+  scheduleTime: string;
+  lastScheduledTime: string;
+  intervalDays: number;
+  isActive: boolean;
+  createdBy?: string;
+  lastSpawnedMatchId?: string;
+  createdAt?: any;
+  updatedAt?: any;
 }
 
 export interface UserStats {
@@ -249,3 +286,27 @@ export interface AppNotification {
   createdAtMs?: number;
   createdBy?: string;
 }
+
+export interface StaffPermissions {
+  viewDashboard: boolean;
+  manageMatches: boolean;
+  manageUsers: boolean;
+  manageWithdrawals: boolean;
+  manageNotifications: boolean;
+  manageContent: boolean;
+}
+
+export interface StaffMember {
+  id: string;
+  uid: string;
+  username: string;
+  email: string;
+  roleLabel: string;
+  isActive: boolean;
+  permissions: StaffPermissions;
+  addedBy?: string;
+  addedByEmail?: string;
+  createdAt?: any;
+  updatedAt?: any;
+}
+

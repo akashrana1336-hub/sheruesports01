@@ -1,4 +1,4 @@
-import { useState, useEffect } from 'react';
+import { useState } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
 import {
   Bell,
@@ -22,11 +22,8 @@ import {
   Send,
   MessageCircle,
   Facebook,
-  Smartphone,
-  Download,
-  X,
 } from 'lucide-react';
-import { Page, User } from '../types';
+import { Page, StaffMember, User } from '../types';
 import SupportModal from '../components/SupportModal';
 import MyOrdersModal from '../components/MyOrdersModal';
 import SafeImage from '../components/SafeImage';
@@ -37,28 +34,19 @@ import {
   openExternalSafely,
   requestMobileNotificationPermission,
 } from '../utils/mobileNotificationHelper';
-import { usePWAInstall } from '../hooks/usePWAInstall';
-import { PWAInstallButton } from '../components/PWAInstallButton';
 
 interface ProfilePageProps {
   user: User;
+  staffProfile?: StaffMember | null;
   onPageChange: (page: Page, param?: string) => void;
   onLogout: () => void;
 }
 
-export default function ProfilePage({ user, onPageChange, onLogout }: ProfilePageProps) {
+export default function ProfilePage({ user, staffProfile, onPageChange, onLogout }: ProfilePageProps) {
   const { appName, logoUrl, socialMedia } = useBranding();
   const [isSupportOpen, setIsSupportOpen] = useState(false);
   const [isOrdersOpen, setIsOrdersOpen] = useState(false);
-  const [isGetAppOpen, setIsGetAppOpen] = useState(false);
   const [isLogoutDialogOpen, setIsLogoutDialogOpen] = useState(false);
-  const [latestApk, setLatestApk] = useState<{
-    hasApk: boolean;
-    apkDownloadUrl?: string;
-    apkFileName?: string;
-    versionName?: string;
-    apkSizeBytes?: number;
-  }>({ hasApk: false });
   const [pushEnabled, setPushEnabled] = useState(() => {
     try {
       return localStorage.getItem('sheru_esports_push_notifications') !== 'false';
@@ -66,35 +54,6 @@ export default function ProfilePage({ user, onPageChange, onLogout }: ProfilePag
       return true;
     }
   });
-
-  const { isInstallable, isInstalled: isPwaInstalled, install: installPwa } = usePWAInstall();
-
-  useEffect(() => {
-    let active = true;
-    fetch('/api/webapp/latest')
-      .then((r) => (r.ok ? r.json() : null))
-      .then((data) => {
-        if (active && data?.hasApk && data?.apkDownloadUrl) {
-          setLatestApk(data);
-        }
-      })
-      .catch(() => {});
-    return () => {
-      active = false;
-    };
-  }, []);
-
-  const handleGetAppTap = async () => {
-    if (latestApk.hasApk) {
-      setIsGetAppOpen(true);
-      return;
-    }
-    if (isInstallable) {
-      const installed = await installPwa();
-      if (installed) return;
-    }
-    setIsGetAppOpen(true);
-  };
 
   const handleTogglePush = () => {
     setPushEnabled((prev) => {
@@ -115,6 +74,7 @@ export default function ProfilePage({ user, onPageChange, onLogout }: ProfilePag
     user?.isAdmin ||
     user?.id === 'GPKoi6Urg4gAHDsqyH4ohwrtgCn1' ||
     ['akashrana1736@gmail.com'].includes((user?.email || '').toLowerCase());
+  const isActiveStaff = !isAdminUser && Boolean(staffProfile?.isActive);
 
   const totalBalance =
     (user?.wallet?.deposit || 0) + (user?.wallet?.winnings || 0) + (user?.wallet?.bonus || 0);
@@ -371,42 +331,7 @@ export default function ProfilePage({ user, onPageChange, onLogout }: ProfilePag
             <ChevronRight size={18} className="text-slate-500" />
           </button>
 
-          {/* Install Web App */}
-          <button
-            type="button"
-            onClick={handleGetAppTap}
-            className="w-full bg-gradient-to-r from-[#162238] via-[#1c2d4a] to-[#162238] hover:brightness-110 active:scale-[0.99] rounded-xl px-4 py-3.5 flex items-center justify-between border border-amber-500/40 shadow-md transition-all text-left"
-          >
-            <div className="flex items-center gap-3.5 min-w-0">
-              <div className="w-9 h-9 rounded-xl bg-amber-500/15 border border-amber-400/40 flex items-center justify-center shrink-0">
-                <Smartphone size={19} className="text-amber-400" />
-              </div>
-              <div className="min-w-0">
-                <div className="flex items-center gap-2">
-                  <span className="text-sm font-extrabold text-white">
-                    {isPwaInstalled ? 'App Installed' : 'Install Web App'}
-                  </span>
-                  {isInstallable && (
-                    <span className="px-2 py-0.5 rounded-full bg-emerald-500 text-black text-[9px] font-black uppercase tracking-wider">
-                      1-Tap Install
-                    </span>
-                  )}
-                </div>
-                <p className="text-[11px] text-slate-300 truncate mt-0.5">
-                  {isPwaInstalled
-                    ? 'Running as standalone Web App with Google Login & alerts'
-                    : isInstallable
-                      ? `Install ${appName} to Home Screen for instant full-screen access`
-                      : `Add ${appName} to Home Screen as a fast standalone Web App`}
-                </p>
-              </div>
-            </div>
-            <div className="w-8 h-8 rounded-lg bg-amber-400 text-[#0f172a] flex items-center justify-center shrink-0 shadow-xs">
-              <Download size={16} />
-            </div>
-          </button>
-
-          {/* Admin Panel (if admin) */}
+          {/* Admin Control Panel (Primary Admin) */}
           {isAdminUser && (
             <button
               type="button"
@@ -418,6 +343,26 @@ export default function ProfilePage({ user, onPageChange, onLogout }: ProfilePag
                 <span className="text-sm font-extrabold text-blue-900">Admin Control Panel</span>
               </div>
               <ChevronRight size={18} className="text-blue-600" />
+            </button>
+          )}
+
+          {/* Staff Panel (Active Staff Only) */}
+          {isActiveStaff && (
+            <button
+              type="button"
+              onClick={() => onPageChange(Page.STAFF)}
+              className="w-full bg-purple-50 hover:bg-purple-100 active:scale-[0.99] rounded-xl px-4 py-3.5 flex items-center justify-between border border-purple-200 shadow-xs transition-all text-left"
+            >
+              <div className="flex items-center gap-3.5 min-w-0">
+                <ShieldCheck size={20} className="text-purple-600 shrink-0" />
+                <div className="min-w-0">
+                  <span className="text-sm font-extrabold text-purple-950 block">Staff Panel</span>
+                  <span className="text-[11px] font-semibold text-purple-700 truncate block">
+                    {staffProfile?.roleLabel || 'Moderator Access'}
+                  </span>
+                </div>
+              </div>
+              <ChevronRight size={18} className="text-purple-600 shrink-0" />
             </button>
           )}
 
@@ -588,100 +533,6 @@ export default function ProfilePage({ user, onPageChange, onLogout }: ProfilePag
                   Yes, Log Out
                 </button>
               </div>
-            </motion.div>
-          </div>
-        )}
-      </AnimatePresence>
-
-      {/* Install Web App Sheet */}
-      <AnimatePresence>
-        {isGetAppOpen && (
-          <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
-            <motion.div
-              initial={{ opacity: 0 }}
-              animate={{ opacity: 1 }}
-              exit={{ opacity: 0 }}
-              onClick={() => setIsGetAppOpen(false)}
-              className="absolute inset-0 bg-black/65 backdrop-blur-xs"
-            />
-            <motion.div
-              initial={{ scale: 0.95, opacity: 0 }}
-              animate={{ scale: 1, opacity: 1 }}
-              exit={{ scale: 0.95, opacity: 0 }}
-              className="relative w-full max-w-sm bg-[#0c1324] border border-slate-700/80 rounded-3xl p-5 shadow-2xl z-10 text-white space-y-4"
-            >
-              <button
-                type="button"
-                onClick={() => setIsGetAppOpen(false)}
-                className="absolute top-3.5 right-3.5 w-8 h-8 rounded-full bg-white/10 hover:bg-white/20 flex items-center justify-center text-slate-300"
-                aria-label="Close"
-              >
-                <X size={16} />
-              </button>
-
-              <div className="flex items-center gap-3.5">
-                <div className="w-14 h-14 rounded-2xl overflow-hidden bg-[#07080d] border border-amber-500/40 shrink-0">
-                  <SafeImage src={logoUrl} alt={appName} className="w-full h-full object-cover" />
-                </div>
-                <div className="min-w-0">
-                  <h3 className="text-base font-black text-white truncate">
-                    {appName} Web App
-                  </h3>
-                  <p className="text-xs font-mono text-amber-400 font-bold">
-                    Standalone Mobile App
-                  </p>
-                </div>
-              </div>
-
-              {latestApk.hasApk && latestApk.apkDownloadUrl && (
-                <div className="p-3.5 rounded-2xl bg-emerald-500/10 border border-emerald-500/35 space-y-2.5">
-                  <div>
-                    <div className="flex items-center justify-between gap-2">
-                      <p className="text-xs font-black text-emerald-300 uppercase">
-                        Official Android APK
-                      </p>
-                      {latestApk.versionName && (
-                        <span className="text-[10px] font-mono text-emerald-400 font-bold">
-                          v{latestApk.versionName}
-                        </span>
-                      )}
-                    </div>
-                    <p className="text-[11px] text-slate-300 mt-0.5">
-                      Direct signed Android installer ({latestApk.apkSizeBytes ? `${(latestApk.apkSizeBytes / (1024 * 1024)).toFixed(2)} MB` : 'Ready'}).
-                    </p>
-                  </div>
-                  <a
-                    href={latestApk.apkDownloadUrl}
-                    download={latestApk.apkFileName || `${appName}.apk`}
-                    className="w-full py-2.5 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-black uppercase tracking-wider flex items-center justify-center gap-2 transition-colors"
-                  >
-                    <Download size={15} />
-                    Download Android APK
-                  </a>
-                </div>
-              )}
-
-              <div className="p-3.5 rounded-2xl bg-amber-500/10 border border-amber-500/30 space-y-2.5">
-                <div className="text-xs text-amber-100 leading-relaxed">
-                  <p className="font-bold text-amber-300">
-                    {isPwaInstalled ? 'Web App Installed!' : 'Instant Web App'}
-                  </p>
-                  <p className="text-[11px] text-slate-300 mt-0.5">
-                    {isPwaInstalled
-                      ? 'You are already running the standalone Web App with native Google Login and live alerts.'
-                      : 'Install directly to your Home Screen for fast full-screen launch, Google Login, and instant push notifications.'}
-                  </p>
-                </div>
-                <PWAInstallButton />
-              </div>
-
-              <button
-                type="button"
-                onClick={() => setIsGetAppOpen(false)}
-                className="w-full py-3 rounded-xl bg-white/10 hover:bg-white/15 text-xs font-bold text-white"
-              >
-                Close
-              </button>
             </motion.div>
           </div>
         )}

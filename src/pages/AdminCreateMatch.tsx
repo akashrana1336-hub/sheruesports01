@@ -4,14 +4,23 @@ import { useParams, useSearchParams } from 'react-router-dom';
 import { 
   ArrowLeft, Plus, Loader2, Gamepad2, Map as MapIcon, 
   Users as UsersIcon, Clock, DollarSign, Trophy, Sparkles, Layers, ChevronDown,
-  Image as ImageIcon, Upload, Trash2, CheckCircle2, RefreshCw
+  Image as ImageIcon, Upload, Trash2, CheckCircle2, RefreshCw, Repeat
 } from 'lucide-react';
-import { Game, Page, Tournament } from '../types';
+import { Game, Page, StaffMember, Tournament } from '../types';
 import { GAMES } from '../constants';
-import { db, handleFirestoreError, OperationType } from '../lib/firebase';
+import { auth, db, handleFirestoreError, OperationType } from '../lib/firebase';
 import { collection, doc, getDoc, getDocs, onSnapshot, serverTimestamp, runTransaction, query, orderBy } from 'firebase/firestore';
 import { GameMode } from './AdminModes';
 import { compressDataUrlIfHuge, uploadOriginalImage } from '../utils/imageCompressor';
+import {
+  buildAutoSchedulePayload,
+  buildMatchPayload,
+  extractClockTime,
+  generateScheduleId,
+  getDefaultTodayMatchDateTime,
+  shiftLocalDateTime,
+} from '../utils/autoMatchScheduler';
+import { formatMatchTime } from '../utils/dateUtils';
 
 interface GameModeOption extends GameMode {
   docId?: string;
@@ -19,6 +28,7 @@ interface GameModeOption extends GameMode {
 
 interface AdminCreateMatchProps {
   onPageChange: (page: Page) => void;
+  staffProfile?: StaffMember | null;
 }
 
 const DEFAULT_MODES_FALLBACK: GameMode[] = [
@@ -60,10 +70,16 @@ const PRESET_MATCH_THUMBNAILS = [
   }
 ];
 
-export default function AdminCreateMatch({ onPageChange }: AdminCreateMatchProps) {
+export default function AdminCreateMatch({ onPageChange, staffProfile }: AdminCreateMatchProps) {
   const { duplicateId } = useParams();
   const [searchParams] = useSearchParams();
   const initialQueryGameId = searchParams.get('gameId') || 'freefire';
+  const initialQueryModeDocId = searchParams.get('modeDocId') || '';
+  const initialQueryAuto = searchParams.get('auto') === '1';
+  const uid = auth.currentUser?.uid;
+  const email = (auth.currentUser?.email || '').toLowerCase();
+  const isOwnerAdmin = uid === 'GPKoi6Urg4gAHDsqyH4ohwrtgCn1' || email === 'akashrana1736@gmail.com';
+  const backTargetPage = isOwnerAdmin ? Page.ADMIN : Page.STAFF;
 
   const [loading, setLoading] = useState(duplicateId ? true : false);
   const [isProcessing, setIsProcessing] = useState(false);
@@ -74,12 +90,14 @@ export default function AdminCreateMatch({ onPageChange }: AdminCreateMatchProps
   const [isUploadingImage, setIsUploadingImage] = useState(false);
   const [uploadProgress, setUploadProgress] = useState(0);
   const [formFeedback, setFormFeedback] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
+  const [autoRepeatEnabled, setAutoRepeatEnabled] = useState(initialQueryAuto);
+  const hasAppliedQueryModeRef = useRef(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   const [matchForm, setMatchForm] = useState({
     title: '',
     gameId: initialQueryGameId,
-    selectedModeDocId: `${initialQueryGameId}_br_solo`,
+    selectedModeDocId: initialQueryModeDocId || `${initialQueryGameId}_br_solo`,
     modeId: 'br_solo',
     mode: 'Solo',
     section: 'Battle Royale',
@@ -90,7 +108,7 @@ export default function AdminCreateMatch({ onPageChange }: AdminCreateMatchProps
     prizePool: 300,
     maxPlayers: 48,
     totalSlots: 48,
-    time: '',
+    time: duplicateId ? '' : getDefaultTodayMatchDateTime(),
     prizeType: 'perKill' as 'perKill' | 'survival',
     perKillAmount: 5,
     winnersCount: 1,
@@ -162,6 +180,19 @@ export default function AdminCreateMatch({ onPageChange }: AdminCreateMatchProps
 
     if (filtered.length > 0) {
       setAvailableModes(filtered);
+      if (!duplicateId && initialQueryModeDocId && !hasAppliedQueryModeRef.current) {
+        const targetLower = initialQueryModeDocId.toLowerCase();
+        const matched = filtered.find(
+          (m) =>
+            (m.docId || `${m.gameId}_${m.id}`).toLowerCase() === targetLower ||
+            m.id.toLowerCase() === targetLower
+        );
+        if (matched) {
+          hasAppliedQueryModeRef.current = true;
+          handleSelectGameMode(matched.docId || `${matched.gameId}_${matched.id}`);
+          return;
+        }
+      }
       const hasCurrentMode = filtered.some(
         m => m.docId === matchForm.selectedModeDocId || `${m.gameId}_${m.id}` === matchForm.selectedModeDocId
       );
@@ -177,6 +208,10 @@ export default function AdminCreateMatch({ onPageChange }: AdminCreateMatchProps
     } else if (gameLower === 'freefire') {
       const defaults = DEFAULT_MODES_FALLBACK.map(m => ({ ...m, docId: `${m.gameId}_${m.id}` }));
       setAvailableModes(defaults);
+      if (!duplicateId && initialQueryModeDocId && !hasAppliedQueryModeRef.current) {
+        hasAppliedQueryModeRef.current = true;
+        handleSelectGameMode(initialQueryModeDocId);
+      }
     } else {
       setAvailableModes([]);
       setMatchForm(prev => ({
@@ -404,6 +439,9 @@ export default function AdminCreateMatch({ onPageChange }: AdminCreateMatchProps
       }
 
       const activeGameObj = gamesList.find(g => g.id === matchForm.gameId);
+      const scheduleId = autoRepeatEnabled ? generateScheduleId('sched') : '';
+      const nextDateTime = autoRepeatEnabled ? shiftLocalDateTime(matchForm.time, 1) : '';
+      let createdNextDisplayId = '';
 
       await runTransaction(db, async (transaction) => {
         const counterRef = doc(db, 'meta', 'counters');
@@ -416,7 +454,7 @@ export default function AdminCreateMatch({ onPageChange }: AdminCreateMatchProps
 
         const displayId = `#${newMatchNumber.toString().padStart(3, '0')}`;
 
-        const baseData = {
+        const baseData: Record<string, any> = {
           title: matchForm.title,
           gameId: matchForm.gameId,
           gameName: activeGameObj?.title || matchForm.gameId,
@@ -435,8 +473,13 @@ export default function AdminCreateMatch({ onPageChange }: AdminCreateMatchProps
           playersCount: 0,
           players: [],
           status: 'upcoming',
+          autoRepeatEnabled: Boolean(autoRepeatEnabled),
+          autoRepeatIntervalDays: 1,
           createdAt: serverTimestamp()
         };
+        if (autoRepeatEnabled && scheduleId) {
+          baseData.autoRepeatScheduleId = scheduleId;
+        }
 
         let matchData: any = { ...baseData };
 
@@ -467,11 +510,45 @@ export default function AdminCreateMatch({ onPageChange }: AdminCreateMatchProps
 
         const newMatchRef = doc(collection(db, 'matches'));
         transaction.set(newMatchRef, matchData);
-        transaction.set(counterRef, { matchCount: newMatchNumber }, { merge: true });
+
+        if (autoRepeatEnabled && scheduleId && nextDateTime) {
+          const nextMatchNumber = newMatchNumber + 1;
+          createdNextDisplayId = `#${nextMatchNumber.toString().padStart(3, '0')}`;
+          const nextMatchRef = doc(collection(db, 'matches'));
+          const nextMatchPayload = buildMatchPayload(matchData, nextDateTime, nextMatchNumber, {
+            scheduleId,
+            autoRepeatEnabled: true,
+            intervalDays: 1,
+            sourceMatchId: newMatchRef.id,
+            gamesList,
+          });
+          transaction.set(nextMatchRef, nextMatchPayload);
+          transaction.set(counterRef, { matchCount: nextMatchNumber }, { merge: true });
+
+          const schedRef = doc(db, 'autoMatchSchedules', scheduleId);
+          const schedPayload = buildAutoSchedulePayload(
+            scheduleId,
+            matchData,
+            nextDateTime,
+            true,
+            1,
+            gamesList
+          );
+          schedPayload.createdAt = serverTimestamp();
+          schedPayload.lastSpawnedMatchId = nextMatchRef.id;
+          transaction.set(schedRef, schedPayload);
+        } else {
+          transaction.set(counterRef, { matchCount: newMatchNumber }, { merge: true });
+        }
       });
 
-      setFormFeedback({ type: 'success', text: 'Match created & published successfully!' });
-      setTimeout(() => onPageChange(Page.ADMIN), 650);
+      setFormFeedback({
+        type: 'success',
+        text: autoRepeatEnabled && nextDateTime
+          ? `Match published for ${formatMatchTime(matchForm.time)} & Next-Date Match (${createdNextDisplayId}) auto-created for ${formatMatchTime(nextDateTime)}!`
+          : 'Match created & published successfully!',
+      });
+      setTimeout(() => onPageChange(backTargetPage), 650);
     } catch (e: any) {
       console.error("Error creating match:", e);
       setFormFeedback({ type: 'error', text: e?.message || 'Failed to create match.' });
@@ -480,6 +557,21 @@ export default function AdminCreateMatch({ onPageChange }: AdminCreateMatchProps
       setIsProcessing(false);
     }
   };
+
+  if (!isOwnerAdmin && !(staffProfile?.isActive && staffProfile?.permissions?.manageMatches)) {
+    return (
+      <div className="min-h-screen bg-black flex flex-col items-center justify-center p-6 text-center text-white">
+        <p className="text-sm font-bold mb-3">Match creation permission required</p>
+        <button
+          type="button"
+          onClick={() => onPageChange(staffProfile?.isActive ? Page.STAFF : Page.HOME)}
+          className="px-4 py-2 rounded-xl bg-purple-600 text-xs font-bold"
+        >
+          Go Back
+        </button>
+      </div>
+    );
+  }
 
   if (loading) {
     return (
@@ -496,7 +588,7 @@ export default function AdminCreateMatch({ onPageChange }: AdminCreateMatchProps
         {/* Header */}
         <div className="flex items-center gap-4 mb-6">
           <button 
-            onClick={() => onPageChange(Page.ADMIN)}
+            onClick={() => onPageChange(backTargetPage)}
             className="p-2.5 bg-neutral-900 border border-neutral-800 rounded-xl text-neutral-400 hover:text-white transition-colors"
           >
             <ArrowLeft size={18} />
@@ -813,6 +905,46 @@ export default function AdminCreateMatch({ onPageChange }: AdminCreateMatchProps
                 className="w-full h-12 bg-neutral-900 border border-neutral-800 rounded-xl px-3 text-xs font-bold outline-none focus:border-purple-500 transition-all text-white"
               />
             </div>
+          </div>
+
+          {/* Auto Next-Date Match Toggle */}
+          <div className={`p-4 rounded-2xl border transition-all ${
+            autoRepeatEnabled
+              ? 'bg-emerald-500/10 border-emerald-500/40'
+              : 'bg-neutral-900/70 border-neutral-800'
+          }`}>
+            <div className="flex items-center justify-between gap-3">
+              <div className="min-w-0">
+                <div className="flex items-center gap-2">
+                  <Repeat size={14} className={autoRepeatEnabled ? 'text-emerald-400' : 'text-neutral-400'} />
+                  <span className="text-xs font-black uppercase tracking-wider text-white">
+                    Auto Next-Date Match
+                  </span>
+                </div>
+                <p className="text-[11px] text-neutral-400 font-semibold mt-1 leading-snug">
+                  {autoRepeatEnabled
+                    ? `ON: Roz raat 12:00 AM ke baad agle din ka match ${matchForm.time ? extractClockTime(matchForm.time) : ''} par automatic banega.`
+                    : 'OFF: Turn ON karein taaki is mode ka match roz automatic banta rahe.'}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setAutoRepeatEnabled((prev) => !prev)}
+                className={`min-h-[40px] px-4 rounded-xl text-[10px] font-black uppercase tracking-widest border shrink-0 transition-all active:scale-95 ${
+                  autoRepeatEnabled
+                    ? 'bg-emerald-500 border-emerald-400 text-black shadow-lg shadow-emerald-500/25'
+                    : 'bg-neutral-800 border-neutral-700 text-neutral-300 hover:text-white'
+                }`}
+              >
+                {autoRepeatEnabled ? 'ON' : 'OFF'}
+              </button>
+            </div>
+            {autoRepeatEnabled && matchForm.time && (
+              <div className="mt-2.5 pt-2.5 border-t border-emerald-500/20 flex items-center justify-between text-[10px] font-bold text-emerald-300">
+                <span>Next Auto Date Preview:</span>
+                <span className="font-black uppercase">{formatMatchTime(shiftLocalDateTime(matchForm.time, 1))}</span>
+              </div>
+            )}
           </div>
 
           {/* Entry Fee & Prize Pool */}

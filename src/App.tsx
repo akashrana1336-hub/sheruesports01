@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useCallback, Suspense, lazy, Component, type ReactNode } from 'react';
 import { AnimatePresence } from 'motion/react';
 import { Routes, Route, useNavigate, useLocation, Navigate } from 'react-router-dom';
-import { Page, User } from './types';
+import { Page, StaffMember, User } from './types';
 import Header from './components/Header';
 import BottomNav from './components/BottomNav';
 import { auth, db, handleFirestoreError, OperationType } from './lib/firebase';
@@ -59,6 +59,30 @@ class RouteErrorBoundary extends Component<{ children: ReactNode }, { hasError: 
 
   componentDidCatch(error: Error) {
     console.error('RouteErrorBoundary caught screen error:', error);
+    const msg = String(error?.message || '');
+    const isChunkOrHookMismatch =
+      msg.includes('useContext') ||
+      msg.includes('Invalid hook call') ||
+      msg.includes('dynamically imported module') ||
+      msg.includes('Failed to fetch');
+    if (isChunkOrHookMismatch) {
+      try {
+        if (sessionStorage.getItem('sheru_chunk_reloaded') !== '1') {
+          sessionStorage.setItem('sheru_chunk_reloaded', '1');
+          if (typeof caches !== 'undefined') {
+            caches
+              .keys()
+              .then((keys) => Promise.all(keys.map((k) => caches.delete(k))))
+              .catch(() => {})
+              .finally(() => window.location.reload());
+          } else {
+            window.location.reload();
+          }
+        }
+      } catch {
+        // ignore storage errors
+      }
+    }
   }
 
   render() {
@@ -189,7 +213,8 @@ const pageToPath = {
   [Page.LEADERBOARD]: '/leaderboard',
   [Page.MATCH_DETAILS]: '/match-details',
   [Page.GIFT_CARD]: '/gift-card',
-  [Page.RULES]: '/rules'
+  [Page.RULES]: '/rules',
+  [Page.STAFF]: '/staff'
 };
 
 const pathToPage: Record<string, Page> = {
@@ -214,7 +239,8 @@ const pathToPage: Record<string, Page> = {
   '/admin/modes': Page.ADMIN_MODES,
   '/leaderboard': Page.LEADERBOARD,
   '/gift-card': Page.GIFT_CARD,
-  '/rules': Page.RULES
+  '/rules': Page.RULES,
+  '/staff': Page.STAFF
 };
 
 function readReferralCookie(): string {
@@ -402,6 +428,7 @@ export default function App() {
   const [isLoggedIn, setIsLoggedIn] = useState(false);
   const [hasAuthSession, setHasAuthSession] = useState(false);
   const [user, setUser] = useState<User | null>(null);
+  const [staffProfile, setStaffProfile] = useState<StaffMember | null>(null);
   const [loading, setLoading] = useState(true);
   const [showSplash, setShowSplash] = useState(true);
   const [joinedMatchIds, setJoinedMatchIds] = useState<string[]>([]);
@@ -415,6 +442,7 @@ export default function App() {
   useEffect(() => {
     let unsubscribeUser: (() => void) | null = null;
     let unsubscribeRegs: (() => void) | null = null;
+    let unsubscribeStaff: (() => void) | null = null;
 
     const seedDatabase = async (email: string, uid: string) => {
       const admins = ["akashrana1736@gmail.com"];
@@ -565,11 +593,49 @@ export default function App() {
         unsubscribeRegs();
         unsubscribeRegs = null;
       }
+      if (unsubscribeStaff) {
+        unsubscribeStaff();
+        unsubscribeStaff = null;
+      }
 
       if (firebaseUser) {
         setHasAuthSession(true);
         let initialDataLoaded = false;
         const userDocRef = doc(db, 'users', firebaseUser.uid);
+
+        unsubscribeStaff = onSnapshot(
+          doc(db, 'staff', firebaseUser.uid),
+          (staffSnap) => {
+            if (staffSnap.exists()) {
+              const sData = staffSnap.data() as any;
+              setStaffProfile({
+                id: staffSnap.id,
+                uid: sData.uid || staffSnap.id,
+                username: sData.username || 'Staff Member',
+                email: sData.email || '',
+                roleLabel: sData.roleLabel || 'Staff',
+                isActive: sData.isActive === true,
+                permissions: {
+                  viewDashboard: Boolean(sData.permissions?.viewDashboard),
+                  manageMatches: Boolean(sData.permissions?.manageMatches),
+                  manageUsers: Boolean(sData.permissions?.manageUsers),
+                  manageWithdrawals: Boolean(sData.permissions?.manageWithdrawals),
+                  manageNotifications: Boolean(sData.permissions?.manageNotifications),
+                  manageContent: Boolean(sData.permissions?.manageContent),
+                },
+                addedBy: sData.addedBy,
+                addedByEmail: sData.addedByEmail,
+                createdAt: sData.createdAt,
+                updatedAt: sData.updatedAt,
+              });
+            } else {
+              setStaffProfile(null);
+            }
+          },
+          () => {
+            setStaffProfile(null);
+          }
+        );
 
         const loadInitialUserData = () => {
           if (initialDataLoaded) return;
@@ -777,12 +843,14 @@ export default function App() {
         setHasAuthSession(false);
         setIsLoggedIn(false);
         setUser(null);
+        setStaffProfile(null);
         setAuthBlockedMessage(null);
         setJoinedMatchIds([]);
         const currentPathname = window.location.pathname;
         const isPublicRoute =
-          ['/login', '/signup'].includes(currentPathname) ||
-          currentPathname.startsWith('/invite/');
+          ['/login', '/signup', '/download'].includes(currentPathname) ||
+          currentPathname.startsWith('/invite/') ||
+          currentPathname.startsWith('/download');
         if (!isPublicRoute) {
           navigate('/login');
         }
@@ -799,6 +867,7 @@ export default function App() {
       unsubscribeAuth();
       if (unsubscribeUser) unsubscribeUser();
       if (unsubscribeRegs) unsubscribeRegs();
+      if (unsubscribeStaff) unsubscribeStaff();
     };
   }, []);
 
@@ -1005,14 +1074,38 @@ export default function App() {
   };
 
   // Pages that display header/nav
+  const isLandingWebsite =
+    location.pathname.startsWith('/invite/') || location.pathname.startsWith('/download');
   const showChrome =
     isLoggedIn &&
     !isUserBlocked &&
     !isUnderMaintenance &&
     !['/login', '/signup'].includes(location.pathname) &&
-    !location.pathname.startsWith('/invite/');
-  const showHeader = showChrome && !['/home', '/tournaments', '/match/', '/match-details/', '/wallet/add', '/wallet/withdraw', '/admin', '/referral', '/gift-card', '/profile/details', '/profile/stats', '/game-modes', '/profile', '/rules'].some(p => location.pathname.startsWith(p));
-  const showNav = showChrome && !['/match/', '/match-details/', '/admin'].some(p => location.pathname.startsWith(p));
+    !isLandingWebsite;
+  const showHeader =
+    showChrome &&
+    ![
+      '/home',
+      '/tournaments',
+      '/match/',
+      '/match-details/',
+      '/wallet/add',
+      '/wallet/withdraw',
+      '/admin',
+      '/staff',
+      '/referral',
+      '/gift-card',
+      '/profile/details',
+      '/profile/stats',
+      '/game-modes',
+      '/profile',
+      '/rules',
+    ].some((p) => location.pathname.startsWith(p));
+  const showNav =
+    showChrome &&
+    !['/match/', '/match-details/', '/admin', '/staff'].some((p) =>
+      location.pathname.startsWith(p)
+    );
 
   const routeFallback = (
     <div className="fixed inset-0 z-50 w-full h-[100dvh] bg-[#070a12] flex flex-col items-center justify-center">
@@ -1057,13 +1150,20 @@ export default function App() {
       )}
       {showHeader && !loading && <Header user={user!} onPageChange={handlePageChange} />}
       
-      <main className="mx-auto max-w-lg min-h-screen bg-background overflow-x-hidden">
+      <main
+        className={
+          isLandingWebsite
+            ? 'w-full min-h-screen bg-background overflow-x-hidden'
+            : 'mx-auto max-w-lg min-h-screen bg-background overflow-x-hidden'
+        }
+      >
         <RouteErrorBoundary>
           <Suspense fallback={routeFallback}>
             <Routes location={location}>
             <Route path="/" element={<Navigate to="/home" replace />} />
             <Route path="/login" element={<Auth onLogin={handleLogin} externalError={authBlockedMessage} />} />
             <Route path="/signup" element={<Auth onLogin={handleLogin} externalError={authBlockedMessage} />} />
+            <Route path="/download" element={<InviteLanding isLoggedIn={isLoggedIn} />} />
             <Route path="/invite/:refCode" element={<InviteLanding isLoggedIn={isLoggedIn} />} />
               
               <Route path="/home" element={
@@ -1131,7 +1231,7 @@ export default function App() {
 
               <Route path="/profile" element={
                 <ProtectedRoute {...guardProps}>
-                  <ProfilePage user={user} onPageChange={handlePageChange} onLogout={handleLogout} />
+                  <ProfilePage user={user} staffProfile={staffProfile} onPageChange={handlePageChange} onLogout={handleLogout} />
                 </ProtectedRoute>
               } />
 
@@ -1161,37 +1261,43 @@ export default function App() {
 
               <Route path="/admin" element={
                 <ProtectedRoute {...guardProps}>
-                  <AdminPage onPageChange={handlePageChange} />
+                  <AdminPage onPageChange={handlePageChange} staffProfile={staffProfile} />
+                </ProtectedRoute>
+              } />
+
+              <Route path="/staff" element={
+                <ProtectedRoute {...guardProps}>
+                  <AdminPage onPageChange={handlePageChange} staffProfile={staffProfile} isStaffRoute />
                 </ProtectedRoute>
               } />
 
               <Route path="/admin/user/:id" element={
                 <ProtectedRoute {...guardProps}>
-                  <AdminUserDetail onPageChange={handlePageChange} />
+                  <AdminUserDetail onPageChange={handlePageChange} staffProfile={staffProfile} />
                 </ProtectedRoute>
               } />
 
               <Route path="/admin/match/edit/:id" element={
                 <ProtectedRoute {...guardProps}>
-                  <AdminEditMatch onPageChange={handlePageChange} />
+                  <AdminEditMatch onPageChange={handlePageChange} staffProfile={staffProfile} />
                 </ProtectedRoute>
               } />
 
               <Route path="/admin/match/create" element={
                 <ProtectedRoute {...guardProps}>
-                  <AdminCreateMatch onPageChange={handlePageChange} />
+                  <AdminCreateMatch onPageChange={handlePageChange} staffProfile={staffProfile} />
                 </ProtectedRoute>
               } />
 
               <Route path="/admin/match/create/:duplicateId" element={
                 <ProtectedRoute {...guardProps}>
-                  <AdminCreateMatch onPageChange={handlePageChange} />
+                  <AdminCreateMatch onPageChange={handlePageChange} staffProfile={staffProfile} />
                 </ProtectedRoute>
               } />
 
               <Route path="/admin/modes" element={
                 <ProtectedRoute {...guardProps}>
-                  <AdminModes onPageChange={handlePageChange} />
+                  <AdminModes onPageChange={handlePageChange} staffProfile={staffProfile} />
                 </ProtectedRoute>
               } />
 

@@ -17,6 +17,8 @@ import {
   RefreshCw,
   FileArchive,
   Sparkles,
+  Copy,
+  Check,
 } from 'lucide-react';
 import { auth, db } from '../lib/firebase';
 import { doc, setDoc } from 'firebase/firestore';
@@ -60,11 +62,12 @@ interface WebAppConfigState {
   signingMode: 'auto' | 'reuse' | 'unsigned';
   publishToUsers: boolean;
   sha256Fingerprint: string;
+  hostedApkUrl?: string;
   lastBuild: LastBuildInfo | null;
 }
 
 const PUBLISHED_DEFAULT_URL =
-  'https://ais-pre-47fdilbywajjegjbge2vnl-147859268228.asia-northeast1.run.app';
+  'https://ais-pre-jl63n2waao2hfppbmjfwbh-116873627754.asia-southeast1.run.app';
 
 const DEFAULT_CONFIG: WebAppConfigState = {
   appName: 'Sheru Esports',
@@ -89,6 +92,7 @@ const DEFAULT_CONFIG: WebAppConfigState = {
   signingMode: 'auto',
   publishToUsers: true,
   sha256Fingerprint: '',
+  hostedApkUrl: '',
   lastBuild: null,
 };
 
@@ -98,6 +102,7 @@ export default function AdminWebAppBuilderTab() {
   const [loadingConfig, setLoadingConfig] = useState(true);
   const [savingConfig, setSavingConfig] = useState(false);
   const [uploadingIcon, setUploadingIcon] = useState(false);
+  const [copiedDownloadPage, setCopiedDownloadPage] = useState(false);
   const [feedback, setFeedback] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
 
   const [buildState, setBuildState] = useState<{
@@ -162,6 +167,11 @@ export default function AdminWebAppBuilderTab() {
 
   const syncSummaryToFirestore = async (cfg: WebAppConfigState) => {
     try {
+      const apkFileName = cfg.lastBuild?.apkFileName || '';
+      const apkDownloadUrl =
+        cfg.hostedApkUrl?.trim() ||
+        cfg.lastBuild?.apkDownloadUrl ||
+        (apkFileName ? `/api/webapp/download/${encodeURIComponent(apkFileName)}` : '');
       await setDoc(
         doc(db, 'appSettings', 'webapp_config'),
         {
@@ -176,6 +186,14 @@ export default function AdminWebAppBuilderTab() {
           orientation: cfg.orientation,
           enableNotifications: cfg.enableNotifications,
           publishToUsers: cfg.publishToUsers,
+          sha256Fingerprint: cfg.sha256Fingerprint || '',
+          hostedApkUrl: cfg.hostedApkUrl?.trim() || '',
+          lastBuild: cfg.lastBuild
+            ? {
+                ...cfg.lastBuild,
+                apkDownloadUrl,
+              }
+            : null,
           updatedAt: Date.now(),
         },
         { merge: true }
@@ -286,17 +304,20 @@ export default function AdminWebAppBuilderTab() {
           error: null,
           result: data.result,
         });
-        setConfig((prev) => ({
-          ...prev,
-          sha256Fingerprint: data.result.sha256Fingerprint || prev.sha256Fingerprint,
+        const nextCfg: WebAppConfigState = {
+          ...config,
+          publishToUsers: true,
+          sha256Fingerprint: data.result.sha256Fingerprint || config.sha256Fingerprint,
           lastBuild: data.result,
-        }));
+        };
+        setConfig(nextCfg);
+        await syncSummaryToFirestore(nextCfg);
         if (config.signingMode === 'auto') {
           setHasSavedKeystore(true);
         }
         setFeedback({
           type: 'success',
-          text: `Android APK (${data.result.apkFileName}) built & verified! Ready for direct download.`,
+          text: `Android APK (${data.result.apkFileName}) built & auto-published to App Download Website!`,
         });
         return;
       }
@@ -465,6 +486,24 @@ export default function AdminWebAppBuilderTab() {
               <a
                 href={activeApkDownloadUrl}
                 download={latestBuildInfo.apkFileName}
+                onClick={async () => {
+                  const publishedCfg = { ...config, publishToUsers: true, lastBuild: latestBuildInfo };
+                  setConfig(publishedCfg);
+                  await syncSummaryToFirestore(publishedCfg);
+                  try {
+                    const token = await getToken();
+                    await fetch('/api/webapp/config', {
+                      method: 'POST',
+                      headers: {
+                        'Content-Type': 'application/json',
+                        Authorization: `Bearer ${token}`,
+                      },
+                      body: JSON.stringify(publishedCfg),
+                    });
+                  } catch {
+                    // Non-fatal mirror sync
+                  }
+                }}
                 className="flex-1 min-w-[160px] min-h-[42px] px-4 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-black uppercase tracking-wider flex items-center justify-center gap-2 whitespace-nowrap transition-colors"
               >
                 <Download size={15} />
@@ -483,6 +522,41 @@ export default function AdminWebAppBuilderTab() {
             </div>
           </div>
         )}
+
+        {/* Public Referral & App Download Website Quick Bar */}
+        <div className="p-3.5 rounded-2xl bg-black/60 border border-neutral-800 flex flex-wrap items-center justify-between gap-2.5">
+          <div className="min-w-0">
+            <p className="text-[10px] font-black uppercase tracking-wider text-amber-400">
+              Public App Download Website Active
+            </p>
+            <p className="text-[11px] text-neutral-400 truncate">
+              Referral links open the download website first — latest built APK updates here automatically.
+            </p>
+          </div>
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => {
+                const url = `${window.location.origin}/download`;
+                navigator.clipboard.writeText(url).catch(() => {});
+                setCopiedDownloadPage(true);
+                setTimeout(() => setCopiedDownloadPage(false), 2000);
+              }}
+              className="px-3 py-2 rounded-xl bg-neutral-800 hover:bg-neutral-700 border border-neutral-700 text-xs font-bold text-white flex items-center gap-1.5 whitespace-nowrap"
+            >
+              {copiedDownloadPage ? <Check size={13} className="text-emerald-400" /> : <Copy size={13} />}
+              {copiedDownloadPage ? 'Copied' : 'Copy /download'}
+            </button>
+            <a
+              href="/download"
+              target="_blank"
+              rel="noopener noreferrer"
+              className="px-3 py-2 rounded-xl bg-purple-600/20 hover:bg-purple-600/35 border border-purple-500/40 text-xs font-bold text-purple-200 flex items-center gap-1.5 whitespace-nowrap"
+            >
+              Open <ExternalLink size={13} />
+            </a>
+          </div>
+        </div>
       </div>
 
       {/* Feedback Banner */}
@@ -790,9 +864,9 @@ export default function AdminWebAppBuilderTab() {
             <div className="flex items-center gap-2.5 min-w-0">
               <Download size={16} className="text-emerald-400 shrink-0" />
               <div className="min-w-0">
-                <p className="text-xs font-bold text-white">Publish APK in Player Profile</p>
+                <p className="text-xs font-bold text-white">Auto-Publish APK to Download Website &amp; Profile</p>
                 <p className="text-[10px] text-neutral-400 truncate">
-                  Shows a direct Download APK button inside every player’s Profile menu
+                  Automatically updates the referral download page &amp; user menu with your latest APK
                 </p>
               </div>
             </div>
@@ -805,6 +879,24 @@ export default function AdminWebAppBuilderTab() {
               className="w-4 h-4 accent-emerald-500 shrink-0"
             />
           </label>
+
+          <div className="p-3.5 rounded-2xl bg-black/60 border border-neutral-800 space-y-1.5">
+            <label className="text-[10px] font-bold uppercase tracking-widest text-neutral-400 block">
+              External APK Mirror URL (Optional Persistent Link)
+            </label>
+            <input
+              type="url"
+              value={config.hostedApkUrl || ''}
+              onChange={(e) =>
+                setConfig((prev) => ({ ...prev, hostedApkUrl: e.target.value }))
+              }
+              placeholder="https://... (optional backup APK download link if uploaded externally)"
+              className="w-full h-10 bg-neutral-950 border border-neutral-800 focus:border-emerald-500 rounded-xl px-3 text-xs font-mono text-white outline-none"
+            />
+            <p className="text-[10px] text-neutral-500">
+              Leave blank to serve the built APK directly from this server; paste an HTTPS APK link here if you also mirror builds on cloud storage.
+            </p>
+          </div>
         </div>
       </div>
 

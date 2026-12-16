@@ -50,6 +50,7 @@ export interface WebAppConfig {
   signingMode: "auto" | "reuse" | "unsigned";
   publishToUsers: boolean;
   sha256Fingerprint: string;
+  hostedApkUrl?: string;
   updatedAt: number;
   lastBuild: WebAppLastBuildInfo | null;
 }
@@ -103,7 +104,7 @@ export function getDefaultWebAppConfig(): WebAppConfig {
     packageId: "com.sheruesports.app",
     versionName: "1.0.0",
     versionCode: 1,
-    appUrl: "https://ais-pre-47fdilbywajjegjbge2vnl-147859268228.asia-northeast1.run.app",
+    appUrl: "https://ais-pre-jl63n2waao2hfppbmjfwbh-116873627754.asia-southeast1.run.app",
     engine: "twa_customtabs",
     display: "standalone",
     orientation: "portrait",
@@ -118,6 +119,7 @@ export function getDefaultWebAppConfig(): WebAppConfig {
     signingMode: "auto",
     publishToUsers: true,
     sha256Fingerprint: "",
+    hostedApkUrl: "",
     updatedAt: Date.now(),
     lastBuild: null,
   };
@@ -134,11 +136,17 @@ export function loadWebAppConfig(): WebAppConfig {
           ...defaults,
           ...parsed,
         };
-        // Ensure referenced APK file actually still exists on disk
+        // Ensure referenced APK file actually still exists on disk, or auto-discover newest APK in builds dir
         if (merged.lastBuild?.apkFileName) {
           const safeApkPath = resolveBuildArtifactPath(merged.lastBuild.apkFileName);
           if (!safeApkPath || !fs.existsSync(safeApkPath)) {
             merged.lastBuild = null;
+          }
+        }
+        if (!merged.lastBuild) {
+          const discovered = discoverLatestDiskApk(merged);
+          if (discovered) {
+            merged.lastBuild = discovered;
           }
         }
         return merged;
@@ -146,6 +154,10 @@ export function loadWebAppConfig(): WebAppConfig {
     }
   } catch (err) {
     console.warn("[WebAppBuilder] Failed to read config, using defaults:", err);
+  }
+  const fallbackApk = discoverLatestDiskApk(defaults);
+  if (fallbackApk) {
+    defaults.lastBuild = fallbackApk;
   }
   return defaults;
 }
@@ -168,6 +180,42 @@ export function resolveBuildArtifactPath(fileName: string): string | null {
   const resolved = path.resolve(buildsRoot, fileName);
   if (!resolved.startsWith(buildsRoot + path.sep)) return null;
   return resolved;
+}
+
+export function discoverLatestDiskApk(cfg: WebAppConfig): WebAppLastBuildInfo | null {
+  try {
+    const buildsRoot = getBuildsDir();
+    const files = fs
+      .readdirSync(buildsRoot, { withFileTypes: true })
+      .filter((entry) => entry.isFile() && /\.apk$/i.test(entry.name))
+      .map((entry) => {
+        const full = path.join(buildsRoot, entry.name);
+        const st = fs.statSync(full);
+        return { name: entry.name, size: st.size, mtimeMs: st.mtimeMs };
+      })
+      .filter((item) => item.size > 1024)
+      .sort((a, b) => b.mtimeMs - a.mtimeMs);
+
+    if (files.length === 0) return null;
+    const newest = files[0];
+    const baseAab = newest.name.replace(/\.apk$/i, ".aab");
+    const hasAab = fs.existsSync(path.join(buildsRoot, baseAab));
+    return {
+      buildId: `disk_${Math.round(newest.mtimeMs)}`,
+      apkFileName: newest.name,
+      aabFileName: hasAab ? baseAab : undefined,
+      apkSizeBytes: newest.size,
+      builtAt: Math.round(newest.mtimeMs),
+      appVersion: cfg.versionName,
+      versionCode: cfg.versionCode,
+      packageId: cfg.packageId,
+      engine: cfg.engine,
+      sha256Fingerprint: cfg.sha256Fingerprint || undefined,
+      appUrl: cfg.appUrl,
+    };
+  } catch {
+    return null;
+  }
 }
 
 function isPrivateOrReservedIp(ip: string): boolean {
@@ -370,6 +418,18 @@ export function validateAndSanitizeWebAppInput(
     };
   }
 
+  const rawHostedApk = String(input?.hostedApkUrl ?? existing.hostedApkUrl ?? "").trim();
+  if (rawHostedApk) {
+    try {
+      const parsedHosted = new URL(rawHostedApk);
+      if (parsedHosted.protocol !== "https:") {
+        return { ok: false, error: "External APK Mirror URL must start with https://" };
+      }
+    } catch {
+      return { ok: false, error: "External APK Mirror URL is invalid." };
+    }
+  }
+
   const config: WebAppConfig = {
     appName,
     shortName,
@@ -395,6 +455,7 @@ export function validateAndSanitizeWebAppInput(
     signingMode,
     publishToUsers: input?.publishToUsers !== undefined ? Boolean(input.publishToUsers) : existing.publishToUsers,
     sha256Fingerprint: rawFp,
+    hostedApkUrl: rawHostedApk,
     updatedAt: Date.now(),
     lastBuild: existing.lastBuild,
   };
@@ -790,6 +851,7 @@ async function finalizeCompletedCloudBuild(job: ApkBuildJobState, accessToken: s
     saveWebAppConfig({
       ...currentCfg,
       ...job.configSnapshot,
+      publishToUsers: true,
       sha256Fingerprint: extractedSha256 || currentCfg.sha256Fingerprint,
       lastBuild: result,
     });

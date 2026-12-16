@@ -5,8 +5,89 @@ export interface BeforeInstallPromptEvent extends Event {
   userChoice: Promise<{ outcome: 'accepted' | 'dismissed'; platform: string }>;
 }
 
+const APP_MODE_STORAGE_KEY = 'sheru_app_mode_active';
+
 let cachedDeferredPrompt: BeforeInstallPromptEvent | null = null;
 const promptListeners = new Set<(e: BeforeInstallPromptEvent | null) => void>();
+
+export function detectInstalledAppMode(): boolean {
+  if (typeof window === 'undefined' || typeof navigator === 'undefined') return false;
+
+  try {
+    const search = new URLSearchParams(window.location.search);
+    const sourceParam = (search.get('source') || search.get('utm_source') || '').toLowerCase();
+    const appModeParam = (search.get('app_mode') || search.get('mode') || '').toLowerCase();
+    if (
+      sourceParam === 'pwa' ||
+      sourceParam === 'twa' ||
+      sourceParam === 'apk' ||
+      appModeParam === '1' ||
+      appModeParam === 'standalone' ||
+      appModeParam === 'fullscreen'
+    ) {
+      try {
+        sessionStorage.setItem(APP_MODE_STORAGE_KEY, '1');
+      } catch {
+        // ignore storage errors
+      }
+      return true;
+    }
+  } catch {
+    // ignore URL parsing errors
+  }
+
+  try {
+    if (
+      window.matchMedia?.('(display-mode: standalone)')?.matches ||
+      window.matchMedia?.('(display-mode: fullscreen)')?.matches ||
+      window.matchMedia?.('(display-mode: minimal-ui)')?.matches ||
+      (window.navigator as unknown as { standalone?: boolean }).standalone === true
+    ) {
+      try {
+        sessionStorage.setItem(APP_MODE_STORAGE_KEY, '1');
+      } catch {
+        // ignore storage errors
+      }
+      return true;
+    }
+  } catch {
+    // ignore matchMedia errors
+  }
+
+  try {
+    if (document.referrer && document.referrer.startsWith('android-app://')) {
+      try {
+        sessionStorage.setItem(APP_MODE_STORAGE_KEY, '1');
+      } catch {
+        // ignore storage errors
+      }
+      return true;
+    }
+  } catch {
+    // ignore referrer errors
+  }
+
+  const ua = navigator.userAgent || '';
+  const isEmbeddedWrapper =
+    /;\s*wv\)|WebView/i.test(ua) ||
+    Boolean(
+      (window as unknown as { ReactNativeWebView?: unknown }).ReactNativeWebView ||
+        (window as unknown as { Android?: unknown }).Android
+    );
+  if (isEmbeddedWrapper) {
+    return true;
+  }
+
+  try {
+    if (sessionStorage.getItem(APP_MODE_STORAGE_KEY) === '1') {
+      return true;
+    }
+  } catch {
+    // ignore storage errors
+  }
+
+  return false;
+}
 
 if (typeof window !== 'undefined') {
   window.addEventListener('beforeinstallprompt', (e: Event) => {
@@ -17,6 +98,11 @@ if (typeof window !== 'undefined') {
 
   window.addEventListener('appinstalled', () => {
     cachedDeferredPrompt = null;
+    try {
+      sessionStorage.setItem(APP_MODE_STORAGE_KEY, '1');
+    } catch {
+      // ignore storage errors
+    }
     promptListeners.forEach((cb) => cb(null));
   });
 }
@@ -25,45 +111,55 @@ export function usePWAInstall() {
   const [deferredPrompt, setDeferredPrompt] = useState<BeforeInstallPromptEvent | null>(
     cachedDeferredPrompt
   );
-  const [isInstalled, setIsInstalled] = useState(false);
+  const [isInstalled, setIsInstalled] = useState<boolean>(() => detectInstalledAppMode());
   const [isIOS, setIsIOS] = useState(false);
 
   useEffect(() => {
-    const checkStandalone = () => {
-      try {
-        return (
-          window.matchMedia('(display-mode: standalone)').matches ||
-          window.matchMedia('(display-mode: fullscreen)').matches ||
-          (window.navigator as unknown as { standalone?: boolean }).standalone === true
-        );
-      } catch {
-        return false;
+    const syncAppShellState = () => {
+      const detected = detectInstalledAppMode();
+      setIsInstalled(detected);
+      if (typeof document !== 'undefined') {
+        document.body.classList.toggle('sheru-app-mode', detected);
+        document.documentElement.classList.toggle('sheru-app-mode', detected);
       }
+      return detected;
     };
 
-    setIsInstalled(checkStandalone());
+    syncAppShellState();
 
     const ua = window.navigator.userAgent.toLowerCase();
     setIsIOS(/iphone|ipad|ipod/.test(ua));
 
     const listener = (promptEvent: BeforeInstallPromptEvent | null) => {
       setDeferredPrompt(promptEvent);
-      if (!promptEvent && checkStandalone()) {
-        setIsInstalled(true);
+      if (!promptEvent) {
+        syncAppShellState();
       }
     };
 
     promptListeners.add(listener);
 
     const handleAppInstalled = () => {
-      setIsInstalled(true);
+      try {
+        sessionStorage.setItem(APP_MODE_STORAGE_KEY, '1');
+      } catch {
+        // ignore storage errors
+      }
       cachedDeferredPrompt = null;
       setDeferredPrompt(null);
+      syncAppShellState();
     };
 
+    const standaloneQuery = window.matchMedia?.('(display-mode: standalone)');
+    const handleDisplayChange = () => {
+      syncAppShellState();
+    };
+    standaloneQuery?.addEventListener?.('change', handleDisplayChange);
     window.addEventListener('appinstalled', handleAppInstalled);
+
     return () => {
       promptListeners.delete(listener);
+      standaloneQuery?.removeEventListener?.('change', handleDisplayChange);
       window.removeEventListener('appinstalled', handleAppInstalled);
     };
   }, []);
@@ -77,11 +173,20 @@ export function usePWAInstall() {
       if (outcome === 'accepted') {
         cachedDeferredPrompt = null;
         setDeferredPrompt(null);
+        try {
+          sessionStorage.setItem(APP_MODE_STORAGE_KEY, '1');
+        } catch {
+          // ignore storage errors
+        }
         setIsInstalled(true);
+        if (typeof document !== 'undefined') {
+          document.body.classList.add('sheru-app-mode');
+          document.documentElement.classList.add('sheru-app-mode');
+        }
         return true;
       }
     } catch (err) {
-      console.warn('PWA install prompt failed:', err);
+      console.warn('App install prompt failed:', err);
     }
     return false;
   };
@@ -89,6 +194,7 @@ export function usePWAInstall() {
   return {
     isInstallable: Boolean(deferredPrompt),
     isInstalled,
+    isAppMode: isInstalled,
     isIOS,
     install,
   };

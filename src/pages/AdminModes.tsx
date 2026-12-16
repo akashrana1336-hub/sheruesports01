@@ -6,9 +6,9 @@ import {
   Image as ImageIcon, Loader2, Gamepad2, ArrowLeft, Upload, 
   Sparkles, Check, RefreshCw
 } from 'lucide-react';
-import { db, handleFirestoreError, OperationType } from '../lib/firebase';
+import { auth, db, handleFirestoreError, OperationType } from '../lib/firebase';
 import { collection, query, getDocs, setDoc, doc, deleteDoc, onSnapshot, orderBy, writeBatch } from 'firebase/firestore';
-import { Game, Page } from '../types';
+import { Game, Page, StaffMember } from '../types';
 import { GAMES } from '../constants';
 import SafeImage from '../components/SafeImage';
 import { uploadOriginalImage, compressDataUrlIfHuge } from '../utils/imageCompressor';
@@ -27,6 +27,7 @@ interface AdminModesProps {
   onPageChange: (page: Page) => void;
   embedded?: boolean;
   initialGameId?: string;
+  staffProfile?: StaffMember | null;
 }
 
 // Curated High-Definition Preset Covers for Easy Selection
@@ -81,9 +82,13 @@ const SUGGESTED_SUBTITLES = [
   'Custom Room', 'Survival Arena', 'Ranked Esports', 'Special Event'
 ];
 
-export default function AdminModes({ onPageChange, embedded = false, initialGameId: propGameId }: AdminModesProps) {
+export default function AdminModes({ onPageChange, embedded = false, initialGameId: propGameId, staffProfile }: AdminModesProps) {
   const [searchParams] = useSearchParams();
   const initialGameId = propGameId || searchParams.get('gameId') || GAMES[0].id;
+  const uid = auth.currentUser?.uid;
+  const email = (auth.currentUser?.email || '').toLowerCase();
+  const isOwnerAdmin = uid === 'GPKoi6Urg4gAHDsqyH4ohwrtgCn1' || email === 'akashrana1736@gmail.com';
+  const backTargetPage = isOwnerAdmin ? Page.ADMIN : Page.STAFF;
   const [gamesList, setGamesList] = useState<Game[]>(GAMES);
   const [selectedGameId, setSelectedGameId] = useState<string>(initialGameId);
 
@@ -340,7 +345,7 @@ export default function AdminModes({ onPageChange, embedded = false, initialGame
         <header className="sticky top-0 z-40 bg-black/90 backdrop-blur-md px-5 h-16 flex items-center justify-between border-b border-white/5">
           <div className="flex items-center gap-4">
             <button
-              onClick={() => onPageChange(Page.ADMIN)}
+              onClick={() => onPageChange(backTargetPage)}
               className="p-2 -ml-2 text-neutral-400 hover:text-white active:scale-95 transition-all"
             >
               <ArrowLeft size={22} />

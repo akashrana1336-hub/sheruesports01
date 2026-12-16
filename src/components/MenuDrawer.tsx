@@ -16,7 +16,7 @@ import {
   ChevronRight,
   Bell
 } from 'lucide-react';
-import { Page, User as UserType } from '../types';
+import { Page, StaffMember, User as UserType } from '../types';
 import SafeImage from './SafeImage';
 import { useBranding } from '../context/BrandingContext';
 
@@ -24,6 +24,7 @@ interface MenuDrawerProps {
   isOpen: boolean;
   onClose: () => void;
   user?: UserType | null;
+  staffProfile?: StaffMember | null;
   onPageChange: (page: Page, param?: string) => void;
   onOpenRules?: () => void;
   onOpenSupport?: () => void;
@@ -57,11 +58,18 @@ export default function MenuDrawer({
   isOpen,
   onClose,
   user,
+  staffProfile,
   onPageChange,
   onOpenRules,
   onOpenSupport,
   onOpenNotifications
 }: MenuDrawerProps) {
+  const isAdminUser =
+    Boolean(user?.isAdmin) ||
+    user?.id === 'GPKoi6Urg4gAHDsqyH4ohwrtgCn1' ||
+    ['akashrana1736@gmail.com'].includes((user?.email || '').toLowerCase());
+  const isActiveStaff = !isAdminUser && Boolean(staffProfile?.isActive);
+
   const menuItems = [
     {
       id: 'profile',
@@ -174,7 +182,36 @@ export default function MenuDrawer({
         onClose();
         if (onOpenSupport) onOpenSupport();
       }
-    }
+    },
+    ...(isAdminUser
+      ? [
+          {
+            id: 'admin_panel',
+            label: 'Admin Control Panel',
+            desc: 'Manage matches, staff, payouts & settings',
+            icon: Shield,
+            color: 'bg-blue-600/20 text-blue-400 border-blue-500/30',
+            action: () => {
+              onClose();
+              onPageChange(Page.ADMIN);
+            },
+          },
+        ]
+      : isActiveStaff
+      ? [
+          {
+            id: 'staff_panel',
+            label: 'Staff Panel',
+            desc: staffProfile?.roleLabel || 'Moderator & operations workspace',
+            icon: Shield,
+            color: 'bg-purple-600/20 text-purple-400 border-purple-500/30',
+            action: () => {
+              onClose();
+              onPageChange(Page.STAFF);
+            },
+          },
+        ]
+      : []),
   ];
 
   return (
