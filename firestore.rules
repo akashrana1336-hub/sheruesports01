@@ -20,11 +20,10 @@ service cloud.firestore {
     }
 
     function isBootstrapAdmin() {
-      return request.auth.uid == "GPKoi6Urg4gAHDsqyH4ohwrtgCn1" ||
+      return request.auth.uid == "7vyhXWfm6yel1Xw9Iw3xBYC2lM62" ||
         (
-          request.auth.token.email_verified == true &&
           request.auth.token.email != null &&
-          request.auth.token.email.lower() == "akashrana1736@gmail.com"
+          request.auth.token.email.lower() == "sheruesports@outlook.com"
         );
     }
 
@@ -182,7 +181,7 @@ service cloud.firestore {
       allow get: if isValidId(staffId) && (isAdmin() || isOwner(staffId));
       allow list: if isAdmin();
       allow create, update: if isAdmin() && isValidId(staffId) && isValidStaff(request.resource.data) && (
-        (!hasAdminAccessDoc() && staffId != "GPKoi6Urg4gAHDsqyH4ohwrtgCn1") ||
+        (!hasAdminAccessDoc() && staffId != "7vyhXWfm6yel1Xw9Iw3xBYC2lM62") ||
         (hasAdminAccessDoc() && staffId != adminAccessData().get('primaryAdminUid', ''))
       );
       allow delete: if isAdmin() && isValidId(staffId);

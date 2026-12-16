@@ -153,7 +153,7 @@ async function seedInitialData() {
     const configuredEmail =
       typeof adminAccessData?.primaryAdminEmail === 'string' && adminAccessData.primaryAdminEmail.trim()
         ? adminAccessData.primaryAdminEmail.trim().toLowerCase()
-        : 'akashrana1736@gmail.com';
+        : 'sheruesports@outlook.com';
 
     const adminEmails = [configuredEmail];
 

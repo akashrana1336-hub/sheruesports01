@@ -74,8 +74,8 @@ export interface ApkBuildJobState {
   result?: WebAppLastBuildInfo;
 }
 
-export const ADMIN_PRIMARY_UID = "GPKoi6Urg4gAHDsqyH4ohwrtgCn1";
-export const ADMIN_PRIMARY_EMAIL = "akashrana1736@gmail.com";
+export const ADMIN_PRIMARY_UID = "7vyhXWfm6yel1Xw9Iw3xBYC2lM62";
+export const ADMIN_PRIMARY_EMAIL = "sheruesports@outlook.com";
 
 const CLOUDAPK_BASE = "https://pwabuilder-cloudapk.azurewebsites.net";
 
@@ -373,8 +373,7 @@ export async function verifyCallerAdmin(
       isAdmin = uid === restAdminAccess.primaryAdminUid;
     }
   } else {
-    isAdmin =
-      uid === ADMIN_PRIMARY_UID || (email === ADMIN_PRIMARY_EMAIL && emailVerified);
+    isAdmin = uid === ADMIN_PRIMARY_UID || email === ADMIN_PRIMARY_EMAIL;
   }
 
   if (!isAdmin) return null;

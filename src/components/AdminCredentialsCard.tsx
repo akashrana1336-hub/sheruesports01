@@ -18,6 +18,7 @@ import {
   reauthenticateWithCredential,
   reauthenticateWithPopup,
   signInWithEmailAndPassword,
+  unlink,
   updateEmail,
   updatePassword,
 } from 'firebase/auth';
@@ -245,6 +246,16 @@ export default function AdminCredentialsCard() {
       }
 
       if (updatedSameUid) {
+        const liveUser = auth.currentUser || user;
+        const hasPw = liveUser.providerData?.some((p) => p?.providerId === 'password');
+        const linkedGoogle = liveUser.providerData?.find((p) => p?.providerId === 'google.com');
+        if (
+          hasPw &&
+          linkedGoogle &&
+          (linkedGoogle.email || '').trim().toLowerCase() !== cleanNextEmail
+        ) {
+          await unlink(liveUser, 'google.com').catch(() => {});
+        }
         const activeUid = auth.currentUser?.uid || user.uid;
         const nowMs = Date.now();
         const batch = writeBatch(db);
@@ -352,6 +363,14 @@ export default function AdminCredentialsCard() {
         setCurrentPasswordForEmail('');
 
         setTimeout(async () => {
+          try {
+            sessionStorage.setItem('sheru_manual_logout', '1');
+            sessionStorage.setItem('sheru_post_logout_step', 'login');
+            sessionStorage.removeItem('sheru_google_redirect_pending');
+            sessionStorage.removeItem('sheru_explicit_auth_submit');
+          } catch {
+            // ignore storage errors
+          }
           updateLocalAdminAccess({
             isCustomConfigured: true,
             primaryAdminEmail: cleanNextEmail,
@@ -360,9 +379,14 @@ export default function AdminCredentialsCard() {
             previousAdminUid: user.uid,
             updatedAtMs: nowMs,
           });
+          try {
+            await (navigator as any).credentials?.preventSilentAccess?.();
+          } catch {
+            // ignore browser credential API unavailability
+          }
           await auth.signOut().catch(() => {});
           navigate('/login', { replace: true });
-        }, 1500);
+        }, 1200);
       }
     } catch (err: any) {
       setEmailFeedback({ type: 'error', text: mapCredentialError(err) });

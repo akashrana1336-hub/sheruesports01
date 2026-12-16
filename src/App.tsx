@@ -440,6 +440,7 @@ export default function App() {
   const [joinedMatchIds, setJoinedMatchIds] = useState<string[]>([]);
   const [authBlockedMessage, setAuthBlockedMessage] = useState<string | null>(null);
   const [isBannedSupportOpen, setIsBannedSupportOpen] = useState(false);
+  const sessionGenRef = React.useRef(0);
 
   const handleSplashFinish = useCallback(() => {
     setShowSplash(false);
@@ -589,6 +590,7 @@ export default function App() {
     let unsubscribeStaff: (() => void) | null = null;
 
     const unsubscribeAuth = onAuthStateChanged(auth, async (firebaseUser) => {
+      const currentGen = ++sessionGenRef.current;
       if (unsubscribeUser) {
         unsubscribeUser();
         unsubscribeUser = null;
@@ -600,6 +602,25 @@ export default function App() {
       if (unsubscribeStaff) {
         unsubscribeStaff();
         unsubscribeStaff = null;
+      }
+
+      const isManualLogoutPending = (() => {
+        try {
+          return sessionStorage.getItem('sheru_manual_logout') === '1';
+        } catch {
+          return false;
+        }
+      })();
+
+      if (firebaseUser && isManualLogoutPending) {
+        setHasAuthSession(false);
+        setIsLoggedIn(false);
+        setUser(null);
+        setStaffProfile(null);
+        setJoinedMatchIds([]);
+        await auth.signOut().catch(() => {});
+        setLoading(false);
+        return;
       }
 
       if (firebaseUser) {
@@ -681,7 +702,9 @@ export default function App() {
 
         // Listen for user changes (balance, etc.)
         unsubscribeUser = onSnapshot(userDocRef, async (userDoc) => {
+          if (currentGen !== sessionGenRef.current) return;
           const liveAdminAccess = await resolveLiveAdminAccess();
+          if (currentGen !== sessionGenRef.current) return;
           const isOwnerAdmin = isOwnerAdminIdentity({
             uid: firebaseUser.uid,
             email: firebaseUser.email,
@@ -741,15 +764,25 @@ export default function App() {
               processReferralReward(data, firebaseUser.uid);
             }
             
-            // Immediate redirect to home if on login/signup/invite pages
+            // Redirect to home after an explicit login action or from root/invite routes.
+            // Never auto-hijack /login or /signup if a residual session exists without an explicit sign-in submit.
             const livePath = window.location.pathname;
-            if (
-              livePath === '/login' ||
-              livePath === '/signup' ||
-              livePath === '/' ||
-              livePath.startsWith('/invite/')
-            ) {
-              navigate('/home');
+            const hasExplicitAuthSubmit = (() => {
+              try {
+                return sessionStorage.getItem('sheru_explicit_auth_submit') === '1';
+              } catch {
+                return false;
+              }
+            })();
+            const shouldRedirectFromAuth =
+              (livePath === '/login' || livePath === '/signup') && hasExplicitAuthSubmit;
+            if (shouldRedirectFromAuth || livePath === '/' || livePath.startsWith('/invite/')) {
+              try {
+                sessionStorage.removeItem('sheru_explicit_auth_submit');
+              } catch {
+                // ignore storage errors
+              }
+              navigate('/home', { replace: true });
             }
           } else {
             // For Google Auth or unexpected cases, create default profile
@@ -887,6 +920,12 @@ export default function App() {
 
   const handleLogin = useCallback(() => {
     setAuthBlockedMessage(null);
+    try {
+      sessionStorage.removeItem('sheru_manual_logout');
+      sessionStorage.removeItem('sheru_explicit_auth_submit');
+    } catch {
+      // ignore storage errors
+    }
     if (auth.currentUser) {
       setHasAuthSession(true);
     }
@@ -894,7 +933,12 @@ export default function App() {
   }, [navigate]);
 
   const handleLogout = async () => {
+    sessionGenRef.current += 1;
     try {
+      sessionStorage.setItem('sheru_manual_logout', '1');
+      sessionStorage.setItem('sheru_post_logout_step', 'login');
+      sessionStorage.removeItem('sheru_google_redirect_pending');
+      sessionStorage.removeItem('sheru_explicit_auth_submit');
       Object.keys(sessionStorage).forEach((k) => {
         if (k.startsWith('sheru_login_popup_seen_')) {
           sessionStorage.removeItem(k);
@@ -903,8 +947,18 @@ export default function App() {
     } catch {
       // ignore storage errors
     }
-    await auth.signOut();
-    navigate('/login');
+    setHasAuthSession(false);
+    setIsLoggedIn(false);
+    setUser(null);
+    setStaffProfile(null);
+    setJoinedMatchIds([]);
+    try {
+      await (navigator as any).credentials?.preventSilentAccess?.();
+    } catch {
+      // ignore browser credential API unavailability
+    }
+    await auth.signOut().catch(() => {});
+    navigate('/login', { replace: true });
   };
 
   const handlePageChange = useCallback((page: Page, id?: string) => {

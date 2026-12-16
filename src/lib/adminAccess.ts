@@ -1,5 +1,5 @@
-export const BOOTSTRAP_ADMIN_UID = 'GPKoi6Urg4gAHDsqyH4ohwrtgCn1';
-export const BOOTSTRAP_ADMIN_EMAIL = 'akashrana1736@gmail.com';
+export const BOOTSTRAP_ADMIN_UID = '7vyhXWfm6yel1Xw9Iw3xBYC2lM62';
+export const BOOTSTRAP_ADMIN_EMAIL = 'sheruesports@outlook.com';
 
 export interface AdminAccessConfig {
   isCustomConfigured: boolean;
@@ -89,6 +89,6 @@ export function isOwnerAdminIdentity(params: {
 
   return Boolean(
     (cleanUid && cleanUid === BOOTSTRAP_ADMIN_UID) ||
-      (Boolean(params.emailVerified) && cleanEmail === BOOTSTRAP_ADMIN_EMAIL)
+      (cleanEmail && cleanEmail === BOOTSTRAP_ADMIN_EMAIL)
   );
 }

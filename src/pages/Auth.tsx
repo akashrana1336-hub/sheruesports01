@@ -211,6 +211,16 @@ function getInitialStep(): AuthStep {
     return 'signup';
   }
   try {
+    if (
+      sessionStorage.getItem('sheru_post_logout_step') === 'login' ||
+      sessionStorage.getItem('sheru_google_redirect_pending') === '1'
+    ) {
+      return 'login';
+    }
+  } catch {
+    // ignore
+  }
+  try {
     const hasChosenLang = Boolean(localStorage.getItem('sheru_esports_lang'));
     if (!hasChosenLang) return 'language';
   } catch {
@@ -242,6 +252,7 @@ export default function Auth({ onLogin, externalError }: AuthProps) {
   const { isInstalled: isPwaInstalled, isAppMode } = usePWAInstall();
   const emailInputRef = useRef<HTMLInputElement>(null);
   const touchStartXRef = useRef<number | null>(null);
+  const pendingSignOutRef = useRef<Promise<void> | null>(null);
 
   // Form State
   const [firstName, setFirstName] = useState('');
@@ -345,8 +356,21 @@ export default function Auth({ onLogin, externalError }: AuthProps) {
       setStep('signup');
     }
 
+    let hasPendingGoogleRedirect = false;
+    let hasExplicitAuthSubmit = false;
+    try {
+      sessionStorage.removeItem('sheru_post_logout_step');
+      hasPendingGoogleRedirect = sessionStorage.getItem('sheru_google_redirect_pending') === '1';
+      hasExplicitAuthSubmit = sessionStorage.getItem('sheru_explicit_auth_submit') === '1';
+      if (hasPendingGoogleRedirect) {
+        sessionStorage.removeItem('sheru_google_redirect_pending');
+      }
+    } catch {
+      // ignore storage errors
+    }
+
     let cancelled = false;
-    if (!isApkWebView) {
+    if (!isApkWebView && hasPendingGoogleRedirect) {
       setCheckingRedirect(true);
       Promise.race([
         getRedirectResult(auth),
@@ -354,11 +378,22 @@ export default function Auth({ onLogin, externalError }: AuthProps) {
       ])
         .then((result) => {
           if (!cancelled && result?.user) {
+            try {
+              sessionStorage.removeItem('sheru_manual_logout');
+              sessionStorage.setItem('sheru_explicit_auth_submit', '1');
+            } catch {
+              // ignore storage errors
+            }
             onLogin();
           }
         })
         .catch((error: any) => {
           if (cancelled) return;
+          try {
+            sessionStorage.removeItem('sheru_explicit_auth_submit');
+          } catch {
+            // ignore storage errors
+          }
           const code = error?.code || '';
           if (
             code === 'auth/missing-initial-state' ||
@@ -374,6 +409,14 @@ export default function Auth({ onLogin, externalError }: AuthProps) {
         .finally(() => {
           if (!cancelled) setCheckingRedirect(false);
         });
+    } else if (auth.currentUser && !hasExplicitAuthSubmit) {
+      // Ensure a residual Google/Firebase session never hijacks the Email or Google login screen
+      try {
+        (navigator as any).credentials?.preventSilentAccess?.().catch?.(() => {});
+      } catch {
+        // ignore
+      }
+      pendingSignOutRef.current = auth.signOut().catch(() => {});
     }
 
     return () => {
@@ -477,6 +520,14 @@ export default function Auth({ onLogin, externalError }: AuthProps) {
     setStep(nextStep);
     setErrors({});
     setSuccessMsg('');
+    if (nextStep === 'login' || nextStep === 'signup') {
+      try {
+        sessionStorage.removeItem('sheru_google_redirect_pending');
+        (navigator as any).credentials?.preventSilentAccess?.().catch?.(() => {});
+      } catch {
+        // ignore storage errors
+      }
+    }
     if (nextStep !== 'signup') {
       setIpBlockedInfo(null);
     }
@@ -593,6 +644,20 @@ export default function Auth({ onLogin, externalError }: AuthProps) {
     try {
       if (isLogin) {
         try {
+          try {
+            sessionStorage.removeItem('sheru_manual_logout');
+            sessionStorage.removeItem('sheru_google_redirect_pending');
+            sessionStorage.setItem('sheru_explicit_auth_submit', '1');
+          } catch {
+            // ignore storage errors
+          }
+          if (pendingSignOutRef.current) {
+            await pendingSignOutRef.current;
+            pendingSignOutRef.current = null;
+          }
+          if (auth.currentUser) {
+            await auth.signOut().catch(() => {});
+          }
           await withTimeout(
             signInWithEmailAndPassword(auth, email.trim(), password),
             25000,
@@ -600,6 +665,11 @@ export default function Auth({ onLogin, externalError }: AuthProps) {
           );
           onLogin();
         } catch (error: any) {
+          try {
+            sessionStorage.removeItem('sheru_explicit_auth_submit');
+          } catch {
+            // ignore storage errors
+          }
           setErrors({ general: mapAuthError(error.code || error.message) });
         }
       } else {
@@ -650,6 +720,20 @@ export default function Auth({ onLogin, externalError }: AuthProps) {
         }
 
         try {
+          try {
+            sessionStorage.removeItem('sheru_manual_logout');
+            sessionStorage.removeItem('sheru_google_redirect_pending');
+            sessionStorage.setItem('sheru_explicit_auth_submit', '1');
+          } catch {
+            // ignore storage errors
+          }
+          if (pendingSignOutRef.current) {
+            await pendingSignOutRef.current;
+            pendingSignOutRef.current = null;
+          }
+          if (auth.currentUser) {
+            await auth.signOut().catch(() => {});
+          }
           const userCredential = await withTimeout(
             createUserWithEmailAndPassword(auth, email.trim(), password),
             25000,
@@ -762,6 +846,11 @@ export default function Auth({ onLogin, externalError }: AuthProps) {
           setSuccessMsg('Account created! Entering arena...');
           onLogin();
         } catch (error: any) {
+          try {
+            sessionStorage.removeItem('sheru_explicit_auth_submit');
+          } catch {
+            // ignore storage errors
+          }
           setErrors({ general: mapAuthError(error.code || error.message) });
         }
       }
@@ -784,6 +873,20 @@ export default function Auth({ onLogin, externalError }: AuthProps) {
     setLoading(true);
     setErrors({});
     try {
+      sessionStorage.removeItem('sheru_manual_logout');
+      sessionStorage.removeItem('sheru_google_redirect_pending');
+      sessionStorage.setItem('sheru_explicit_auth_submit', '1');
+    } catch {
+      // ignore storage errors
+    }
+    try {
+      if (pendingSignOutRef.current) {
+        await pendingSignOutRef.current;
+        pendingSignOutRef.current = null;
+      }
+      if (auth.currentUser) {
+        await auth.signOut().catch(() => {});
+      }
       const provider = new GoogleAuthProvider();
       provider.setCustomParameters({ prompt: 'select_account' });
       await signInWithPopup(auth, provider);
@@ -799,6 +902,11 @@ export default function Auth({ onLogin, externalError }: AuthProps) {
           }
         })();
         if (inIframe) {
+          try {
+            sessionStorage.removeItem('sheru_explicit_auth_submit');
+          } catch {
+            // ignore storage errors
+          }
           setErrors({
             general: 'Popup was blocked in preview mode. Please allow popups or open the app link directly in Chrome.',
           });
@@ -806,13 +914,30 @@ export default function Auth({ onLogin, externalError }: AuthProps) {
           try {
             const provider = new GoogleAuthProvider();
             provider.setCustomParameters({ prompt: 'select_account' });
+            try {
+              sessionStorage.setItem('sheru_google_redirect_pending', '1');
+              sessionStorage.setItem('sheru_explicit_auth_submit', '1');
+            } catch {
+              // ignore storage errors
+            }
             await signInWithRedirect(auth, provider);
             return;
           } catch (redirectError: any) {
+            try {
+              sessionStorage.removeItem('sheru_google_redirect_pending');
+              sessionStorage.removeItem('sheru_explicit_auth_submit');
+            } catch {
+              // ignore storage errors
+            }
             setErrors({ general: mapGoogleAuthError(redirectError) });
           }
         }
       } else {
+        try {
+          sessionStorage.removeItem('sheru_explicit_auth_submit');
+        } catch {
+          // ignore storage errors
+        }
         setErrors({ general: mapGoogleAuthError(error) });
       }
     } finally {

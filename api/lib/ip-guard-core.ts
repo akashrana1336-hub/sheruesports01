@@ -3,8 +3,8 @@ import { getAuth } from "firebase-admin/auth";
 import getFirebaseAdmin from "./firebase-admin.js";
 import { loadFirebaseClientConfig, verifyCallerIdToken } from "../../lib/firestoreRest.js";
 
-const ADMIN_UID = "GPKoi6Urg4gAHDsqyH4ohwrtgCn1";
-const ADMIN_EMAIL = "akashrana1736@gmail.com";
+const ADMIN_UID = "7vyhXWfm6yel1Xw9Iw3xBYC2lM62";
+const ADMIN_EMAIL = "sheruesports@outlook.com";
 
 export function extractClientIp(
   headers: Record<string, string | string[] | undefined>,
@@ -325,16 +325,16 @@ export async function handleIpGuardRequest(params: {
               isVerifiedAdmin = verifiedUid === cfgUid;
             }
           } else {
-            isVerifiedAdmin = verifiedUid === ADMIN_UID || (emailVerified && userEmail === ADMIN_EMAIL);
+            isVerifiedAdmin = verifiedUid === ADMIN_UID || userEmail === ADMIN_EMAIL;
           }
         } else {
-          isVerifiedAdmin = verifiedUid === ADMIN_UID || (emailVerified && userEmail === ADMIN_EMAIL);
+          isVerifiedAdmin = verifiedUid === ADMIN_UID || userEmail === ADMIN_EMAIL;
         }
       } catch {
-        isVerifiedAdmin = verifiedUid === ADMIN_UID || (emailVerified && userEmail === ADMIN_EMAIL);
+        isVerifiedAdmin = verifiedUid === ADMIN_UID || userEmail === ADMIN_EMAIL;
       }
     } else {
-      isVerifiedAdmin = verifiedUid === ADMIN_UID || (emailVerified && userEmail === ADMIN_EMAIL);
+      isVerifiedAdmin = verifiedUid === ADMIN_UID || userEmail === ADMIN_EMAIL;
     }
 
     if (!db) {
