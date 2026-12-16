@@ -3,6 +3,8 @@ import { motion } from 'motion/react';
 import { useParams } from 'react-router-dom';
 import { Page, StaffMember, User, Transaction, Wallet } from '../types';
 import { db, auth, handleFirestoreError, OperationType } from '../lib/firebase';
+import { useBranding } from '../context/BrandingContext';
+import { isOwnerAdminIdentity } from '../lib/adminAccess';
 import {
   doc,
   onSnapshot,
@@ -50,9 +52,15 @@ interface AdminUserDetailProps {
 
 export default function AdminUserDetail({ onPageChange, staffProfile }: AdminUserDetailProps) {
   const { id: userId } = useParams();
+  const { adminAccess } = useBranding();
   const uid = auth.currentUser?.uid;
   const email = (auth.currentUser?.email || '').toLowerCase();
-  const isOwnerAdmin = uid === 'GPKoi6Urg4gAHDsqyH4ohwrtgCn1' || email === 'akashrana1736@gmail.com';
+  const isOwnerAdmin = isOwnerAdminIdentity({
+    uid,
+    email,
+    emailVerified: auth.currentUser?.emailVerified,
+    adminAccess,
+  });
   const canManageUsers = isOwnerAdmin || Boolean(staffProfile?.isActive && staffProfile?.permissions?.manageUsers);
   const canManageWithdrawals = isOwnerAdmin || Boolean(staffProfile?.isActive && staffProfile?.permissions?.manageWithdrawals);
   const backTargetPage = isOwnerAdmin ? Page.ADMIN : Page.STAFF;

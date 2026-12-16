@@ -14,6 +14,11 @@ import { useBranding } from './context/BrandingContext';
 import SafeImage from './components/SafeImage';
 import { openExternalSafely } from './utils/mobileNotificationHelper';
 import { buildReferralNotificationBatchEntries } from './utils/notificationService';
+import {
+  DEFAULT_ADMIN_ACCESS,
+  isOwnerAdminIdentity,
+  sanitizeAdminAccess,
+} from './lib/adminAccess';
 
 // Primary Pages (Eager for instant tab switching)
 import Auth from './pages/Auth';
@@ -425,7 +430,7 @@ function ProtectedRoute({
 export default function App() {
   const navigate = useNavigate();
   const location = useLocation();
-  const { maintenance, logoUrl, appName } = useBranding();
+  const { maintenance, logoUrl, appName, adminAccess, adminAccessLoaded } = useBranding();
   const [isLoggedIn, setIsLoggedIn] = useState(false);
   const [hasAuthSession, setHasAuthSession] = useState(false);
   const [user, setUser] = useState<User | null>(null);
@@ -440,16 +445,9 @@ export default function App() {
     setShowSplash(false);
   }, []);
 
-  useEffect(() => {
-    let unsubscribeUser: (() => void) | null = null;
-    let unsubscribeRegs: (() => void) | null = null;
-    let unsubscribeStaff: (() => void) | null = null;
-
-    const seedDatabase = async (email: string, uid: string) => {
-      const admins = ["akashrana1736@gmail.com"];
-      const adminUids = ["GPKoi6Urg4gAHDsqyH4ohwrtgCn1"];
-      if (!admins.includes(email) && !adminUids.includes(uid)) return;
-      try {
+  const seedDatabase = useCallback(async (isOwnerAdminUser: boolean) => {
+    if (!isOwnerAdminUser) return;
+    try {
         // Independence seeding for games
         const gamesSnap = await getDocs(collection(db, 'games'));
         if (gamesSnap.empty) {
@@ -583,7 +581,12 @@ export default function App() {
       } catch (error) {
         console.error('Error seeding database:', error);
       }
-    };
+  }, []);
+
+  useEffect(() => {
+    let unsubscribeUser: (() => void) | null = null;
+    let unsubscribeRegs: (() => void) | null = null;
+    let unsubscribeStaff: (() => void) | null = null;
 
     const unsubscribeAuth = onAuthStateChanged(auth, async (firebaseUser) => {
       if (unsubscribeUser) {
@@ -638,11 +641,11 @@ export default function App() {
           }
         );
 
-        const loadInitialUserData = () => {
+        const loadInitialUserData = (allowSeedAdmin: boolean) => {
           if (initialDataLoaded) return;
           initialDataLoaded = true;
 
-          seedDatabase(firebaseUser.email || '', firebaseUser.uid);
+          seedDatabase(allowSeedAdmin);
 
           const regQuery = query(collection(db, 'registrations'), where('userId', '==', firebaseUser.uid));
           unsubscribeRegs = onSnapshot(
@@ -663,9 +666,29 @@ export default function App() {
             }
           );
         };
-        
+
+        const resolveLiveAdminAccess = async () => {
+          try {
+            const adminSnap = await getDoc(doc(db, 'appSettings', 'admin_access'));
+            if (adminSnap.exists()) {
+              return sanitizeAdminAccess(adminSnap.data());
+            }
+          } catch {
+            // Fall back safely
+          }
+          return DEFAULT_ADMIN_ACCESS;
+        };
+
         // Listen for user changes (balance, etc.)
         unsubscribeUser = onSnapshot(userDocRef, async (userDoc) => {
+          const liveAdminAccess = await resolveLiveAdminAccess();
+          const isOwnerAdmin = isOwnerAdminIdentity({
+            uid: firebaseUser.uid,
+            email: firebaseUser.email,
+            emailVerified: firebaseUser.emailVerified,
+            adminAccess: liveAdminAccess,
+          });
+
           if (userDoc.exists()) {
             const data = userDoc.data() as any;
             
@@ -692,13 +715,6 @@ export default function App() {
               data.wallet = migratedWallet;
             }
 
-            const isVerifiedAdminEmail =
-              Boolean(firebaseUser.emailVerified) &&
-              (firebaseUser.email || '').toLowerCase() === 'akashrana1736@gmail.com';
-            const isOwnerAdmin =
-              firebaseUser.uid === 'GPKoi6Urg4gAHDsqyH4ohwrtgCn1' ||
-              isVerifiedAdminEmail;
-
             if (isOwnerAdmin && data.isAdmin !== true) {
               updateDoc(userDocRef, { isAdmin: true }).catch(() => {});
             }
@@ -712,13 +728,13 @@ export default function App() {
               id: userDoc.id,
               ...data,
               referralCode: computedRefCode,
-              isAdmin: Boolean(data.isAdmin || isOwnerAdmin),
+              isAdmin: isOwnerAdmin,
             } as User);
             setIsLoggedIn(true);
             setAuthBlockedMessage(null);
             setLoading(false);
 
-            loadInitialUserData();
+            loadInitialUserData(isOwnerAdmin);
 
             // Process referral rewards if eligible
             if (data.referredBy && !data.referralClaimed) {
@@ -737,10 +753,7 @@ export default function App() {
             }
           } else {
             // For Google Auth or unexpected cases, create default profile
-            const isAdmin =
-              firebaseUser.uid === 'GPKoi6Urg4gAHDsqyH4ohwrtgCn1' ||
-              (Boolean(firebaseUser.emailVerified) &&
-                (firebaseUser.email || '').toLowerCase() === 'akashrana1736@gmail.com');
+            const isAdmin = isOwnerAdmin;
             const params = new URLSearchParams(window.location.search);
             const referredBy: string | null =
               params.get('ref')?.trim() ||
@@ -1036,6 +1049,49 @@ export default function App() {
     }
   };
 
+  const resolvedUser = React.useMemo<User | null>(() => {
+    if (!user) return null;
+    const fbUser = auth.currentUser;
+    const ownerAdmin = adminAccessLoaded
+      ? isOwnerAdminIdentity({
+          uid: fbUser?.uid || user.id,
+          email: fbUser?.email || user.email,
+          emailVerified: fbUser?.emailVerified,
+          adminAccess,
+        })
+      : false;
+    return {
+      ...user,
+      isAdmin: ownerAdmin,
+    };
+  }, [user, adminAccess, adminAccessLoaded]);
+
+  useEffect(() => {
+    if (!adminAccessLoaded || !hasAuthSession || !auth.currentUser || !resolvedUser?.isAdmin) {
+      return;
+    }
+    const uid = auth.currentUser.uid;
+    if (adminAccess.isCustomConfigured && adminAccess.primaryAdminUid !== uid) {
+      setDoc(
+        doc(db, 'appSettings', 'admin_access'),
+        { primaryAdminUid: uid, updatedAtMs: Date.now() },
+        { merge: true }
+      ).catch(() => {});
+    }
+    if (user && user.isAdmin !== true) {
+      updateDoc(doc(db, 'users', uid), { isAdmin: true }).catch(() => {});
+    }
+    seedDatabase(true);
+  }, [
+    adminAccessLoaded,
+    hasAuthSession,
+    resolvedUser?.isAdmin,
+    adminAccess.isCustomConfigured,
+    adminAccess.primaryAdminUid,
+    user,
+    seedDatabase,
+  ]);
+
   if (loading && !showSplash) {
     return (
       <div className="fixed inset-0 z-50 w-full h-[100dvh] bg-[#070a12] flex flex-col items-center justify-center">
@@ -1055,15 +1111,15 @@ export default function App() {
     }
   }
 
-  const isUserBlocked = Boolean(user?.isBanned && !user?.isAdmin);
-  const isUnderMaintenance = Boolean(maintenance?.enabled && !user?.isAdmin);
+  const isUserBlocked = Boolean(resolvedUser?.isBanned && !resolvedUser?.isAdmin);
+  const isUnderMaintenance = Boolean(maintenance?.enabled && !resolvedUser?.isAdmin);
 
   const guardProps = {
     loading,
     isLoggedIn,
     hasAuthSession,
     authBlockedMessage,
-    user,
+    user: resolvedUser,
     isUserBlocked,
     isUnderMaintenance,
     appName,
@@ -1127,10 +1183,10 @@ export default function App() {
       </AnimatePresence>
       <ScrollToTop />
       <OfflineIndicator />
-      {isLoggedIn && user && !isUserBlocked && !isUnderMaintenance && (
+      {isLoggedIn && resolvedUser && !isUserBlocked && !isUnderMaintenance && (
         <>
           <GlobalNotificationListener 
-            user={user} 
+            user={resolvedUser} 
             joinedMatchIds={joinedMatchIds} 
             onPageChange={handlePageChange} 
           />
@@ -1140,7 +1196,7 @@ export default function App() {
           />
         </>
       )}
-      {isLoggedIn && user?.isAdmin && maintenance?.enabled && (
+      {isLoggedIn && resolvedUser?.isAdmin && maintenance?.enabled && (
         <div className="mx-auto max-w-lg bg-amber-500 text-black px-3 py-1.5 flex items-center justify-between gap-2 text-[10px] font-black uppercase tracking-wider sticky top-0 z-50">
           <div className="flex items-center gap-1.5 truncate">
             <Wrench size={12} className="shrink-0" />
@@ -1155,7 +1211,7 @@ export default function App() {
           </button>
         </div>
       )}
-      {showHeader && !loading && <Header user={user!} onPageChange={handlePageChange} />}
+      {showHeader && !loading && <Header user={resolvedUser!} onPageChange={handlePageChange} />}
       
       <main
         className={
@@ -1175,7 +1231,7 @@ export default function App() {
               
               <Route path="/home" element={
                 <ProtectedRoute {...guardProps}>
-                  <Home user={user} onPageChange={handlePageChange} joinedMatchIds={joinedMatchIds} />
+                  <Home user={resolvedUser} onPageChange={handlePageChange} joinedMatchIds={joinedMatchIds} />
                 </ProtectedRoute>
               } />
 
@@ -1200,7 +1256,7 @@ export default function App() {
               <Route path="/match-details/:id" element={
                 <ProtectedRoute {...guardProps}>
                   <MatchDetails 
-                    user={user!}
+                    user={resolvedUser!}
                     onPageChange={handlePageChange} 
                     joinedMatchIds={joinedMatchIds}
                   />
@@ -1210,7 +1266,7 @@ export default function App() {
               <Route path="/match/:id" element={
                 <ProtectedRoute {...guardProps}>
                   <JoinMatch 
-                    user={user!}
+                    user={resolvedUser!}
                     onPageChange={handlePageChange} 
                     joinedMatchIds={joinedMatchIds}
                     onJoinSuccess={handleJoinSuccess}
@@ -1220,7 +1276,7 @@ export default function App() {
 
               <Route path="/wallet" element={
                 <ProtectedRoute {...guardProps}>
-                  <WalletPage user={user} onPageChange={handlePageChange} />
+                  <WalletPage user={resolvedUser} onPageChange={handlePageChange} />
                 </ProtectedRoute>
               } />
 
@@ -1232,37 +1288,37 @@ export default function App() {
 
               <Route path="/wallet/withdraw" element={
                 <ProtectedRoute {...guardProps}>
-                  <Withdraw user={user} onPageChange={handlePageChange} />
+                  <Withdraw user={resolvedUser} onPageChange={handlePageChange} />
                 </ProtectedRoute>
               } />
 
               <Route path="/profile" element={
                 <ProtectedRoute {...guardProps}>
-                  <ProfilePage user={user} staffProfile={staffProfile} onPageChange={handlePageChange} onLogout={handleLogout} />
+                  <ProfilePage user={resolvedUser} staffProfile={staffProfile} onPageChange={handlePageChange} onLogout={handleLogout} />
                 </ProtectedRoute>
               } />
 
               <Route path="/profile/details" element={
                 <ProtectedRoute {...guardProps}>
-                  <ProfileDetails user={user!} onPageChange={handlePageChange} />
+                  <ProfileDetails user={resolvedUser!} onPageChange={handlePageChange} />
                 </ProtectedRoute>
               } />
 
               <Route path="/profile/stats" element={
                 <ProtectedRoute {...guardProps}>
-                  <GameStats user={user!} onPageChange={handlePageChange} />
+                  <GameStats user={resolvedUser!} onPageChange={handlePageChange} />
                 </ProtectedRoute>
               } />
 
               <Route path="/referral" element={
                 <ProtectedRoute {...guardProps}>
-                  <ReferralPage user={user!} onPageChange={handlePageChange} />
+                  <ReferralPage user={resolvedUser!} onPageChange={handlePageChange} />
                 </ProtectedRoute>
               } />
 
               <Route path="/gift-card" element={
                 <ProtectedRoute {...guardProps}>
-                  <GiftCardPage user={user!} onPageChange={handlePageChange} />
+                  <GiftCardPage user={resolvedUser!} onPageChange={handlePageChange} />
                 </ProtectedRoute>
               } />
 
@@ -1330,7 +1386,7 @@ export default function App() {
         <BottomNav 
           currentPage={currentPage} 
           onPageChange={handlePageChange} 
-          user={user}
+          user={resolvedUser}
         />
       )}
       

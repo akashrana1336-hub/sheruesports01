@@ -7,6 +7,7 @@ import { execFile as execFileCb } from "child_process";
 import { promisify } from "util";
 import axios from "axios";
 import { getAuth } from "firebase-admin/auth";
+import { fetchAdminAccessConfigViaRest, loadFirebaseClientConfig } from "./firestoreRest.js";
 
 const execFile = promisify(execFileCb);
 
@@ -354,8 +355,27 @@ export async function verifyCallerAdmin(
   }
 
   if (!uid) return null;
-  const isAdmin =
-    uid === ADMIN_PRIMARY_UID || (email === ADMIN_PRIMARY_EMAIL && emailVerified);
+
+  const fbClientCfg = loadFirebaseClientConfig();
+  const restAdminAccess = await fetchAdminAccessConfigViaRest({
+    projectId: fbClientCfg.projectId,
+    databaseId: fbClientCfg.databaseId,
+    idToken,
+  });
+
+  let isAdmin = false;
+  if (restAdminAccess?.isCustomConfigured) {
+    if (restAdminAccess.primaryAdminEmail) {
+      isAdmin =
+        email === restAdminAccess.primaryAdminEmail &&
+        (!restAdminAccess.primaryAdminUid || uid === restAdminAccess.primaryAdminUid);
+    } else if (restAdminAccess.primaryAdminUid) {
+      isAdmin = uid === restAdminAccess.primaryAdminUid;
+    }
+  } else {
+    isAdmin =
+      uid === ADMIN_PRIMARY_UID || (email === ADMIN_PRIMARY_EMAIL && emailVerified);
+  }
 
   if (!isAdmin) return null;
   return { uid, email, emailVerified };

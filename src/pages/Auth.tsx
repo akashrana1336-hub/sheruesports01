@@ -24,10 +24,16 @@ import {
   signInWithEmailAndPassword,
   sendPasswordResetEmail,
 } from 'firebase/auth';
-import { doc, setDoc, serverTimestamp } from 'firebase/firestore';
+import { doc, getDoc, setDoc, serverTimestamp } from 'firebase/firestore';
 import { getUserReferralCode } from '../utils/formatBalance';
 import { PWAInstallButton } from '../components/PWAInstallButton';
 import { usePWAInstall } from '../hooks/usePWAInstall';
+import {
+  BOOTSTRAP_ADMIN_EMAIL,
+  DEFAULT_ADMIN_ACCESS,
+  isOwnerAdminIdentity,
+  sanitizeAdminAccess,
+} from '../lib/adminAccess';
 
 interface AuthProps {
   onLogin: () => void;
@@ -598,7 +604,18 @@ export default function Auth({ onLogin, externalError }: AuthProps) {
         }
       } else {
         const cleanEmail = email.trim().toLowerCase();
-        const isAdminEmail = cleanEmail === 'akashrana1736@gmail.com';
+        let activeAdminAccess = DEFAULT_ADMIN_ACCESS;
+        try {
+          const accessSnap = await getDoc(doc(db, 'appSettings', 'admin_access'));
+          if (accessSnap.exists()) {
+            activeAdminAccess = sanitizeAdminAccess(accessSnap.data());
+          }
+        } catch {
+          // Ignore if unauthenticated read is restricted
+        }
+        const isAdminEmail = activeAdminAccess.isCustomConfigured
+          ? cleanEmail === activeAdminAccess.primaryAdminEmail
+          : cleanEmail === BOOTSTRAP_ADMIN_EMAIL;
 
         if (!isAdminEmail) {
           try {
@@ -641,7 +658,13 @@ export default function Auth({ onLogin, externalError }: AuthProps) {
           const firebaseUser = userCredential.user;
 
           let ipRegisterData: { ipMasked?: string; ipDocId?: string } = {};
-          if (!isAdminEmail && firebaseUser.uid !== 'GPKoi6Urg4gAHDsqyH4ohwrtgCn1') {
+          const isDynamicAdminUser = isOwnerAdminIdentity({
+            uid: firebaseUser.uid,
+            email: cleanEmail,
+            emailVerified: firebaseUser.emailVerified,
+            adminAccess: activeAdminAccess,
+          });
+          if (!isAdminEmail && !isDynamicAdminUser) {
             try {
               const idToken = await firebaseUser.getIdToken();
               const regRes = await fetch('/api/auth/ip-guard', {
@@ -713,9 +736,12 @@ export default function Auth({ onLogin, externalError }: AuthProps) {
                 phone,
                 referralCode: getUserReferralCode(username.trim(), firebaseUser.uid),
                 ...DEFAULT_USER_DATA,
-                isAdmin:
-                  firebaseUser.uid === 'GPKoi6Urg4gAHDsqyH4ohwrtgCn1' ||
-                  (Boolean(firebaseUser.emailVerified) && isAdminEmail),
+                isAdmin: isOwnerAdminIdentity({
+                  uid: firebaseUser.uid,
+                  email: cleanEmail,
+                  emailVerified: firebaseUser.emailVerified,
+                  adminAccess: activeAdminAccess,
+                }),
                 referredBy: referredBy || null,
                 deviceId,
                 registrationIp: ipRegisterData.ipMasked || '',

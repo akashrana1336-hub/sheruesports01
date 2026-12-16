@@ -2,6 +2,11 @@ import React, { createContext, useContext, useEffect, useState, useCallback } fr
 import { onAuthStateChanged } from 'firebase/auth';
 import { doc, getDoc, onSnapshot } from 'firebase/firestore';
 import { auth, db } from '../lib/firebase';
+import {
+  AdminAccessConfig,
+  DEFAULT_ADMIN_ACCESS,
+  sanitizeAdminAccess,
+} from '../lib/adminAccess';
 
 export const DEFAULT_APP_NAME = 'Sheru Esports';
 export const DEFAULT_APP_LOGO = '/assets/aistudio/66816a4c-48dd-4e0d-9d7d-d6484a7f52a2_d34d1b76.png';
@@ -226,6 +231,8 @@ interface BrandingContextValue extends AppBranding {
   maintenance: MaintenanceConfig;
   authShowcase: AuthShowcaseConfig;
   revenueResetAt: number;
+  adminAccess: AdminAccessConfig;
+  adminAccessLoaded: boolean;
   updateLocalBranding: (next: Partial<AppBranding>) => void;
   updateLocalWalletLimits: (next: Partial<WalletLimits>) => void;
   updateLocalSupport: (next: Partial<SupportConfig>) => void;
@@ -236,6 +243,7 @@ interface BrandingContextValue extends AppBranding {
   updateLocalMaintenance: (next: Partial<MaintenanceConfig>) => void;
   updateLocalAuthShowcase: (next: Partial<AuthShowcaseConfig>) => void;
   updateLocalRevenueResetAt: (tsMs: number) => void;
+  updateLocalAdminAccess: (next: Partial<AdminAccessConfig>) => void;
   resetBrandingDefaults: () => AppBranding;
 }
 
@@ -437,6 +445,8 @@ const BrandingContext = createContext<BrandingContextValue>({
   maintenance: DEFAULT_CONFIG.maintenance,
   authShowcase: DEFAULT_AUTH_SHOWCASE,
   revenueResetAt: 0,
+  adminAccess: DEFAULT_ADMIN_ACCESS,
+  adminAccessLoaded: false,
   updateLocalBranding: () => {},
   updateLocalWalletLimits: () => {},
   updateLocalSupport: () => {},
@@ -447,11 +457,14 @@ const BrandingContext = createContext<BrandingContextValue>({
   updateLocalMaintenance: () => {},
   updateLocalAuthShowcase: () => {},
   updateLocalRevenueResetAt: () => {},
+  updateLocalAdminAccess: () => {},
   resetBrandingDefaults: () => DEFAULT_CONFIG.branding,
 });
 
 export function BrandingProvider({ children }: { children: React.ReactNode }) {
   const [config, setConfig] = useState<CachedAppConfig>(readCachedConfig);
+  const [adminAccess, setAdminAccess] = useState<AdminAccessConfig>(DEFAULT_ADMIN_ACCESS);
+  const [adminAccessLoaded, setAdminAccessLoaded] = useState(false);
 
   const applyBranding = useCallback((next: Partial<AppBranding>) => {
     setConfig((prev) => {
@@ -612,6 +625,16 @@ export function BrandingProvider({ children }: { children: React.ReactNode }) {
     });
   }, []);
 
+  const applyAdminAccess = useCallback((next: Partial<AdminAccessConfig>) => {
+    setAdminAccess((prev) =>
+      sanitizeAdminAccess({
+        ...prev,
+        ...next,
+      })
+    );
+    setAdminAccessLoaded(true);
+  }, []);
+
   const resetBrandingDefaults = useCallback(() => {
     setConfig((prev) => {
       const merged = { ...prev, branding: DEFAULT_CONFIG.branding };
@@ -679,6 +702,7 @@ export function BrandingProvider({ children }: { children: React.ReactNode }) {
     let unsubPopup: (() => void) | null = null;
     let unsubMaintenance: (() => void) | null = null;
     let unsubAuthShowcase: (() => void) | null = null;
+    let unsubAdminAccess: (() => void) | null = null;
 
     const unsubAuth = onAuthStateChanged(auth, (firebaseUser) => {
       if (unsubSettings) {
@@ -697,8 +721,32 @@ export function BrandingProvider({ children }: { children: React.ReactNode }) {
         unsubAuthShowcase();
         unsubAuthShowcase = null;
       }
+      if (unsubAdminAccess) {
+        unsubAdminAccess();
+        unsubAdminAccess = null;
+      }
 
-      if (!firebaseUser) return;
+      if (!firebaseUser) {
+        setAdminAccess(DEFAULT_ADMIN_ACCESS);
+        setAdminAccessLoaded(false);
+        return;
+      }
+
+      setAdminAccessLoaded(false);
+      unsubAdminAccess = onSnapshot(
+        doc(db, 'appSettings', 'admin_access'),
+        (snap) => {
+          if (snap.exists()) {
+            setAdminAccess(sanitizeAdminAccess(snap.data()));
+          } else {
+            setAdminAccess(DEFAULT_ADMIN_ACCESS);
+          }
+          setAdminAccessLoaded(true);
+        },
+        () => {
+          setAdminAccessLoaded(true);
+        }
+      );
 
       unsubSettings = onSnapshot(
         doc(db, 'appSettings', 'referral_support'),
@@ -910,6 +958,7 @@ export function BrandingProvider({ children }: { children: React.ReactNode }) {
       if (unsubPopup) unsubPopup();
       if (unsubMaintenance) unsubMaintenance();
       if (unsubAuthShowcase) unsubAuthShowcase();
+      if (unsubAdminAccess) unsubAdminAccess();
     };
   }, []);
 
@@ -927,6 +976,8 @@ export function BrandingProvider({ children }: { children: React.ReactNode }) {
         maintenance: config.maintenance,
         authShowcase: config.authShowcase,
         revenueResetAt: config.revenueResetAt,
+        adminAccess,
+        adminAccessLoaded,
         updateLocalBranding: applyBranding,
         updateLocalWalletLimits: applyWalletLimits,
         updateLocalSupport: applySupport,
@@ -937,6 +988,7 @@ export function BrandingProvider({ children }: { children: React.ReactNode }) {
         updateLocalMaintenance: applyMaintenance,
         updateLocalAuthShowcase: applyAuthShowcase,
         updateLocalRevenueResetAt: applyRevenueResetAt,
+        updateLocalAdminAccess: applyAdminAccess,
         resetBrandingDefaults,
       }}
     >

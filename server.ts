@@ -148,9 +148,14 @@ async function seedInitialData() {
   }
   
   try {
-    const adminEmails = [
-      'akashrana1736@gmail.com'
-    ];
+    const adminAccessSnap = await firestore.collection('appSettings').doc('admin_access').get();
+    const adminAccessData = adminAccessSnap.exists ? adminAccessSnap.data() || {} : null;
+    const configuredEmail =
+      typeof adminAccessData?.primaryAdminEmail === 'string' && adminAccessData.primaryAdminEmail.trim()
+        ? adminAccessData.primaryAdminEmail.trim().toLowerCase()
+        : 'akashrana1736@gmail.com';
+
+    const adminEmails = [configuredEmail];
 
     console.log("[Firebase Admin] Seeding admin permissions...");
     
@@ -1185,8 +1190,9 @@ async function startServer() {
     const action = String(req.body?.action || "update_email").trim();
     const newEmail = String(req.body?.newEmail || "").trim().toLowerCase();
     const currentPassword = String(req.body?.currentPassword || "");
+    const targetUidInput = String(req.body?.targetUid || "").trim();
 
-    if (action !== "update_email") {
+    if (action !== "update_email" && action !== "transfer_admin") {
       return res.status(400).json({ success: false, error: "Unsupported credential action." });
     }
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(newEmail)) {
@@ -1194,6 +1200,57 @@ async function startServer() {
     }
     if (newEmail === (adminCaller.email || "").toLowerCase()) {
       return res.status(400).json({ success: false, error: "New email matches your current Admin email." });
+    }
+
+    if (action === "transfer_admin") {
+      let resolvedTargetUid = targetUidInput;
+      if (app && !resolvedTargetUid) {
+        try {
+          const targetAuthUser = await getAuth(app).getUserByEmail(newEmail);
+          if (targetAuthUser?.uid) resolvedTargetUid = targetAuthUser.uid;
+        } catch {
+          // target user may not exist in Auth yet
+        }
+      }
+
+      if (firestore) {
+        try {
+          const oldAdminsSnap = await firestore.collection("users").where("isAdmin", "==", true).get();
+          const batch = firestore.batch();
+          for (const d of oldAdminsSnap.docs) {
+            if (d.id !== resolvedTargetUid) {
+              batch.set(d.ref, { isAdmin: false }, { merge: true });
+            }
+          }
+          batch.set(firestore.collection("users").doc(adminCaller.uid), { isAdmin: false }, { merge: true });
+          if (resolvedTargetUid) {
+            batch.set(firestore.collection("users").doc(resolvedTargetUid), { isAdmin: true }, { merge: true });
+          }
+          batch.set(
+            firestore.collection("admins").doc(newEmail),
+            {
+              role: "super_admin",
+              ...(resolvedTargetUid ? { uid: resolvedTargetUid } : {}),
+              updatedAt: FieldValue.serverTimestamp(),
+            },
+            { merge: true }
+          );
+          batch.set(firestore.collection("appSettings").doc("admin_access"), {
+            isCustomConfigured: true,
+            primaryAdminEmail: newEmail,
+            primaryAdminUid: resolvedTargetUid,
+            previousAdminEmail: (adminCaller.email || "").toLowerCase(),
+            previousAdminUid: adminCaller.uid,
+            updatedAtMs: Date.now(),
+            updatedAt: FieldValue.serverTimestamp(),
+          });
+          await batch.commit();
+        } catch {
+          // Client fallback handles Firestore update when Admin IAM is unavailable
+        }
+      }
+
+      return res.json({ success: true, transferred: true, email: newEmail, targetUid: resolvedTargetUid });
     }
 
     // Verify current password against Firebase Auth REST API when provided
@@ -1234,7 +1291,28 @@ async function startServer() {
         await firestore
           .collection("users")
           .doc(adminCaller.uid)
-          .set({ email: newEmail }, { merge: true })
+          .set({ email: newEmail, isAdmin: true }, { merge: true })
+          .catch(() => {});
+        await firestore
+          .collection("admins")
+          .doc(newEmail)
+          .set({ role: "super_admin", uid: adminCaller.uid, updatedAt: FieldValue.serverTimestamp() }, { merge: true })
+          .catch(() => {});
+        await firestore
+          .collection("appSettings")
+          .doc("admin_access")
+          .set(
+            {
+              isCustomConfigured: true,
+              primaryAdminEmail: newEmail,
+              primaryAdminUid: adminCaller.uid,
+              previousAdminEmail: (adminCaller.email || "").toLowerCase(),
+              previousAdminUid: adminCaller.uid,
+              updatedAtMs: Date.now(),
+              updatedAt: FieldValue.serverTimestamp(),
+            },
+            { merge: true }
+          )
           .catch(() => {});
       }
 

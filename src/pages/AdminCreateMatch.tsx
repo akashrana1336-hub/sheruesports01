@@ -21,6 +21,8 @@ import {
   shiftLocalDateTime,
 } from '../utils/autoMatchScheduler';
 import { formatMatchTime } from '../utils/dateUtils';
+import { useBranding } from '../context/BrandingContext';
+import { isOwnerAdminIdentity } from '../lib/adminAccess';
 
 interface GameModeOption extends GameMode {
   docId?: string;
@@ -76,9 +78,15 @@ export default function AdminCreateMatch({ onPageChange, staffProfile }: AdminCr
   const initialQueryGameId = searchParams.get('gameId') || 'freefire';
   const initialQueryModeDocId = searchParams.get('modeDocId') || '';
   const initialQueryAuto = searchParams.get('auto') === '1';
+  const { adminAccess } = useBranding();
   const uid = auth.currentUser?.uid;
   const email = (auth.currentUser?.email || '').toLowerCase();
-  const isOwnerAdmin = uid === 'GPKoi6Urg4gAHDsqyH4ohwrtgCn1' || email === 'akashrana1736@gmail.com';
+  const isOwnerAdmin = isOwnerAdminIdentity({
+    uid,
+    email,
+    emailVerified: auth.currentUser?.emailVerified,
+    adminAccess,
+  });
   const backTargetPage = isOwnerAdmin ? Page.ADMIN : Page.STAFF;
 
   const [loading, setLoading] = useState(duplicateId ? true : false);

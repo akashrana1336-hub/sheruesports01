@@ -36,6 +36,7 @@ import AdminFirestoreRulesCard from '../components/AdminFirestoreRulesCard';
 import AdminStaffTab from '../components/AdminStaffTab';
 import AdminModes from './AdminModes';
 import { useBranding, DEFAULT_APP_NAME, DEFAULT_APP_LOGO } from '../context/BrandingContext';
+import { isOwnerAdminIdentity } from '../lib/adminAccess';
 import {
   notifyWithdrawalOutcome,
   notifyAdminWalletUpdate,
@@ -226,11 +227,17 @@ export default function AdminPage({ onPageChange, staffProfile, isStaffRoute }: 
     onPageChangeRef.current = onPageChange;
   }, [onPageChange]);
 
+  const { adminAccess, adminAccessLoaded } = useBranding();
   const currentUid = auth.currentUser?.uid || '';
   const currentEmail = (auth.currentUser?.email || '').toLowerCase();
   const isOwnerAdmin =
-    currentUid === 'GPKoi6Urg4gAHDsqyH4ohwrtgCn1' ||
-    currentEmail === 'akashrana1736@gmail.com';
+    adminAccessLoaded &&
+    isOwnerAdminIdentity({
+      uid: currentUid,
+      email: currentEmail,
+      emailVerified: auth.currentUser?.emailVerified,
+      adminAccess,
+    });
   const isActiveStaff = !isOwnerAdmin && Boolean(staffProfile?.isActive);
   const staffPerms = staffProfile?.permissions;
 
@@ -1706,6 +1713,10 @@ export default function AdminPage({ onPageChange, staffProfile, isStaffRoute }: 
       setLoading(false);
     };
 
+    if (!adminAccessLoaded) {
+      return;
+    }
+
     if (isOwnerAdmin) {
       startListeners(true);
     } else if (isActiveStaff) {
@@ -1731,6 +1742,7 @@ export default function AdminPage({ onPageChange, staffProfile, isStaffRoute }: 
     };
   }, [
     currentUid,
+    adminAccessLoaded,
     isOwnerAdmin,
     isActiveStaff,
     canViewDashboard,
@@ -3208,6 +3220,17 @@ export default function AdminPage({ onPageChange, staffProfile, isStaffRoute }: 
       </button>
     </div>
   );
+
+  if (!adminAccessLoaded) {
+    return (
+      <div className="min-h-screen bg-background flex flex-col items-center justify-center p-6">
+        <Loader2 size={28} className="animate-spin text-purple-500" />
+        <p className="mt-3 text-[10px] font-black uppercase tracking-widest text-neutral-400">
+          Verifying Admin Access...
+        </p>
+      </div>
+    );
+  }
 
   return (
     <div className="pb-12 max-w-lg mx-auto bg-background min-h-screen">

@@ -19,6 +19,8 @@ import {
 import { Page, StaffMember, User as UserType } from '../types';
 import SafeImage from './SafeImage';
 import { useBranding } from '../context/BrandingContext';
+import { auth } from '../lib/firebase';
+import { isOwnerAdminIdentity } from '../lib/adminAccess';
 
 interface MenuDrawerProps {
   isOpen: boolean;
@@ -64,10 +66,15 @@ export default function MenuDrawer({
   onOpenSupport,
   onOpenNotifications
 }: MenuDrawerProps) {
+  const { adminAccess, adminAccessLoaded } = useBranding();
   const isAdminUser =
-    Boolean(user?.isAdmin) ||
-    user?.id === 'GPKoi6Urg4gAHDsqyH4ohwrtgCn1' ||
-    ['akashrana1736@gmail.com'].includes((user?.email || '').toLowerCase());
+    adminAccessLoaded &&
+    isOwnerAdminIdentity({
+      uid: auth.currentUser?.uid || user?.id,
+      email: auth.currentUser?.email || user?.email,
+      emailVerified: auth.currentUser?.emailVerified,
+      adminAccess,
+    });
   const isActiveStaff = !isAdminUser && Boolean(staffProfile?.isActive);
 
   const menuItems = [

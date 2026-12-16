@@ -12,6 +12,8 @@ import { Game, Page, StaffMember } from '../types';
 import { GAMES } from '../constants';
 import SafeImage from '../components/SafeImage';
 import { uploadOriginalImage, compressDataUrlIfHuge } from '../utils/imageCompressor';
+import { useBranding } from '../context/BrandingContext';
+import { isOwnerAdminIdentity } from '../lib/adminAccess';
 
 export interface GameMode {
   id: string;
@@ -85,9 +87,15 @@ const SUGGESTED_SUBTITLES = [
 export default function AdminModes({ onPageChange, embedded = false, initialGameId: propGameId, staffProfile }: AdminModesProps) {
   const [searchParams] = useSearchParams();
   const initialGameId = propGameId || searchParams.get('gameId') || GAMES[0].id;
+  const { adminAccess } = useBranding();
   const uid = auth.currentUser?.uid;
   const email = (auth.currentUser?.email || '').toLowerCase();
-  const isOwnerAdmin = uid === 'GPKoi6Urg4gAHDsqyH4ohwrtgCn1' || email === 'akashrana1736@gmail.com';
+  const isOwnerAdmin = isOwnerAdminIdentity({
+    uid,
+    email,
+    emailVerified: auth.currentUser?.emailVerified,
+    adminAccess,
+  });
   const backTargetPage = isOwnerAdmin ? Page.ADMIN : Page.STAFF;
   const [gamesList, setGamesList] = useState<Game[]>(GAMES);
   const [selectedGameId, setSelectedGameId] = useState<string>(initialGameId);

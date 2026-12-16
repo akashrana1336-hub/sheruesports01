@@ -1,4 +1,5 @@
 import React, { useState } from 'react';
+import { useNavigate } from 'react-router-dom';
 import {
   KeyRound,
   Mail,
@@ -20,13 +21,22 @@ import {
   updateEmail,
   updatePassword,
 } from 'firebase/auth';
-import { doc, updateDoc } from 'firebase/firestore';
+import {
+  collection,
+  doc,
+  getDocs,
+  serverTimestamp,
+  writeBatch,
+} from 'firebase/firestore';
 import { auth, db } from '../lib/firebase';
+import { useBranding } from '../context/BrandingContext';
 
 export default function AdminCredentialsCard() {
+  const navigate = useNavigate();
+  const { adminAccess, updateLocalAdminAccess } = useBranding();
   const [, setRefreshTick] = useState(0);
   const currentUser = auth.currentUser;
-  const currentEmail = currentUser?.email || '';
+  const currentEmail = (currentUser?.email || adminAccess.primaryAdminEmail || '').toLowerCase();
   const hasPasswordProvider = Boolean(
     currentUser?.providerData?.some((p) => p?.providerId === 'password')
   );
@@ -151,12 +161,13 @@ export default function AdminCredentialsCard() {
       return;
     }
 
+    const oldEmail = (user.email || '').trim().toLowerCase();
     const cleanNextEmail = newEmail.trim().toLowerCase();
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanNextEmail)) {
       setEmailFeedback({ type: 'error', text: 'Enter a valid new email address.' });
       return;
     }
-    if (cleanNextEmail === (user.email || '').toLowerCase()) {
+    if (cleanNextEmail === oldEmail) {
       setEmailFeedback({ type: 'error', text: 'New email matches your current Admin email.' });
       return;
     }
@@ -169,59 +180,189 @@ export default function AdminCredentialsCard() {
     try {
       await reauthenticateCurrentAdmin(currentPasswordForEmail);
 
-      let updatedDirect = false;
-      try {
-        await updateEmail(user, cleanNextEmail);
-        updatedDirect = true;
-      } catch (directErr: any) {
-        if (
-          directErr?.code === 'auth/operation-not-allowed' ||
-          directErr?.code === 'auth/unsupported-first-factor'
-        ) {
-          const token = await user.getIdToken(true);
-          const serverRes = await fetch('/api/admin/update-credentials', {
+      // Inspect existing user documents before changing admin_access
+      const usersSnap = await getDocs(collection(db, 'users'));
+      const targetUserDoc = usersSnap.docs.find(
+        (d) => d.id !== user.uid && String(d.data()?.email || '').trim().toLowerCase() === cleanNextEmail
+      );
+      const staleAdminDocs = usersSnap.docs.filter((d) => d.data()?.isAdmin === true);
+
+      let updatedSameUid = false;
+      let shouldTransferOwnership = Boolean(targetUserDoc);
+
+      if (!shouldTransferOwnership) {
+        try {
+          await updateEmail(user, cleanNextEmail);
+          updatedSameUid = true;
+        } catch (directErr: any) {
+          const code = directErr?.code || '';
+          if (
+            code === 'auth/email-already-in-use' ||
+            code === 'auth/operation-not-allowed' ||
+            code === 'auth/unsupported-first-factor'
+          ) {
+            if (code === 'auth/email-already-in-use') {
+              shouldTransferOwnership = true;
+            } else {
+              const token = await user.getIdToken(true);
+              const serverRes = await fetch('/api/admin/update-credentials', {
+                method: 'POST',
+                headers: {
+                  'Content-Type': 'application/json',
+                  Authorization: `Bearer ${token}`,
+                },
+                body: JSON.stringify({
+                  action: 'update_email',
+                  newEmail: cleanNextEmail,
+                  currentPassword: currentPasswordForEmail,
+                }),
+              });
+              const serverJson = await serverRes.json().catch(() => ({}));
+              if (serverRes.ok && serverJson?.success) {
+                if (hasPasswordProvider && currentPasswordForEmail) {
+                  await signInWithEmailAndPassword(auth, cleanNextEmail, currentPasswordForEmail).catch(
+                    () => {}
+                  );
+                }
+                updatedSameUid = true;
+              } else if (
+                serverJson?.code === 'auth/email-already-in-use' ||
+                serverJson?.code === 'ADMIN_IAM_UNAVAILABLE' ||
+                serverJson?.code === 'auth/operation-not-allowed'
+              ) {
+                shouldTransferOwnership = true;
+              } else {
+                throw {
+                  code: serverJson?.code || 'auth/operation-not-allowed',
+                  message: serverJson?.error || 'Could not update Admin email.',
+                };
+              }
+            }
+          } else {
+            throw directErr;
+          }
+        }
+      }
+
+      if (updatedSameUid) {
+        const activeUid = auth.currentUser?.uid || user.uid;
+        const nowMs = Date.now();
+        const batch = writeBatch(db);
+        for (const staleDoc of staleAdminDocs) {
+          if (staleDoc.id !== activeUid) {
+            batch.update(staleDoc.ref, { isAdmin: false });
+          }
+        }
+        batch.set(
+          doc(db, 'users', activeUid),
+          { email: cleanNextEmail, isAdmin: true },
+          { merge: true }
+        );
+        batch.set(
+          doc(db, 'admins', cleanNextEmail),
+          { role: 'super_admin', uid: activeUid, updatedAt: serverTimestamp() },
+          { merge: true }
+        );
+        batch.set(
+          doc(db, 'appSettings', 'admin_access'),
+          {
+            isCustomConfigured: true,
+            primaryAdminEmail: cleanNextEmail,
+            primaryAdminUid: activeUid,
+            previousAdminEmail: oldEmail,
+            previousAdminUid: user.uid,
+            updatedAtMs: nowMs,
+            updatedAt: serverTimestamp(),
+          },
+          { merge: true }
+        );
+        await batch.commit();
+
+        updateLocalAdminAccess({
+          isCustomConfigured: true,
+          primaryAdminEmail: cleanNextEmail,
+          primaryAdminUid: activeUid,
+          previousAdminEmail: oldEmail,
+          previousAdminUid: user.uid,
+          updatedAtMs: nowMs,
+        });
+
+        await auth.currentUser?.reload().catch(() => {});
+        setRefreshTick((t) => t + 1);
+        setEmailFeedback({
+          type: 'success',
+          text: `Primary Admin email updated to ${cleanNextEmail}! Admin access is now bound exclusively to ${cleanNextEmail}.`,
+        });
+        setNewEmail('');
+        setCurrentPasswordForEmail('');
+      } else if (shouldTransferOwnership) {
+        const targetUid = targetUserDoc?.id || '';
+        const token = await user.getIdToken(true).catch(() => '');
+        if (token) {
+          await fetch('/api/admin/update-credentials', {
             method: 'POST',
             headers: {
               'Content-Type': 'application/json',
               Authorization: `Bearer ${token}`,
             },
             body: JSON.stringify({
-              action: 'update_email',
+              action: 'transfer_admin',
               newEmail: cleanNextEmail,
-              currentPassword: currentPasswordForEmail,
+              targetUid,
             }),
-          });
-          const serverJson = await serverRes.json().catch(() => ({}));
-          if (!serverRes.ok || !serverJson?.success) {
-            throw {
-              code: serverJson?.code || 'auth/operation-not-allowed',
-              message:
-                serverJson?.error ||
-                'Direct email update is blocked by Firebase Console email protection. Disable Email enumeration protection in Firebase Auth Settings -> User actions to allow instant email changes.',
-            };
-          }
-          if (hasPasswordProvider && currentPasswordForEmail) {
-            await signInWithEmailAndPassword(auth, cleanNextEmail, currentPasswordForEmail).catch(
-              () => {}
-            );
-          }
-          updatedDirect = true;
-        } else {
-          throw directErr;
+          }).catch(() => {});
         }
-      }
 
-      if (updatedDirect) {
-        const activeUid = auth.currentUser?.uid || user.uid;
-        await updateDoc(doc(db, 'users', activeUid), { email: cleanNextEmail }).catch(() => {});
-        await auth.currentUser?.reload().catch(() => {});
-        setRefreshTick((t) => t + 1);
+        const nowMs = Date.now();
+        const batch = writeBatch(db);
+        for (const staleDoc of staleAdminDocs) {
+          if (staleDoc.id !== targetUid) {
+            batch.update(staleDoc.ref, { isAdmin: false });
+          }
+        }
+        batch.set(doc(db, 'users', user.uid), { isAdmin: false }, { merge: true });
+        if (targetUid) {
+          batch.set(doc(db, 'users', targetUid), { isAdmin: true }, { merge: true });
+        }
+        batch.set(
+          doc(db, 'admins', cleanNextEmail),
+          {
+            role: 'super_admin',
+            ...(targetUid ? { uid: targetUid } : {}),
+            updatedAt: serverTimestamp(),
+          },
+          { merge: true }
+        );
+        batch.set(doc(db, 'appSettings', 'admin_access'), {
+          isCustomConfigured: true,
+          primaryAdminEmail: cleanNextEmail,
+          primaryAdminUid: targetUid,
+          previousAdminEmail: oldEmail,
+          previousAdminUid: user.uid,
+          updatedAtMs: nowMs,
+          updatedAt: serverTimestamp(),
+        });
+        await batch.commit();
+
         setEmailFeedback({
           type: 'success',
-          text: `Admin login email updated immediately to ${cleanNextEmail}!`,
+          text: `Admin access transferred to ${cleanNextEmail} and removed from ${oldEmail}. Signing out now so you can log in with ${cleanNextEmail}...`,
         });
         setNewEmail('');
         setCurrentPasswordForEmail('');
+
+        setTimeout(async () => {
+          updateLocalAdminAccess({
+            isCustomConfigured: true,
+            primaryAdminEmail: cleanNextEmail,
+            primaryAdminUid: targetUid,
+            previousAdminEmail: oldEmail,
+            previousAdminUid: user.uid,
+            updatedAtMs: nowMs,
+          });
+          await auth.signOut().catch(() => {});
+          navigate('/login', { replace: true });
+        }, 1500);
       }
     } catch (err: any) {
       setEmailFeedback({ type: 'error', text: mapCredentialError(err) });
@@ -238,7 +379,7 @@ export default function AdminCredentialsCard() {
             Admin Account &amp; Credentials
           </h3>
           <p className="text-[10px] text-neutral-500 font-semibold mt-0.5">
-            Change Primary Admin email or password directly with password confirmation
+            Change or transfer Primary Admin email &amp; revoke old email access immediately
           </p>
         </div>
         <KeyRound size={18} className="text-red-400 shrink-0" />
@@ -246,26 +387,28 @@ export default function AdminCredentialsCard() {
 
       <div className="p-3.5 rounded-2xl bg-black/70 border border-neutral-800 space-y-1.5">
         <div className="flex items-center justify-between gap-2">
-          <span className="text-[10px] font-bold uppercase tracking-widest text-neutral-500">Current Email</span>
+          <span className="text-[10px] font-bold uppercase tracking-widest text-neutral-500">
+            Active Primary Admin Email
+          </span>
           <span className="text-[10px] font-bold text-emerald-400 flex items-center gap-1">
             <ShieldCheck size={12} />
-            Owner UID Protected
+            Single Owner Enforced
           </span>
         </div>
         <p className="text-xs font-bold text-white truncate">{currentEmail || 'Not available'}</p>
         <p className="text-[10px] text-neutral-500 leading-relaxed">
-          Your Owner UID stays Admin automatically even after updating your email or password.
+          Updating or transferring to a new email immediately removes the Admin Panel from your old email and enables full Admin access for the new email.
         </p>
       </div>
 
-      {/* Change Admin Email Directly (No Link Required) */}
+      {/* Change or Transfer Primary Admin Email */}
       <form onSubmit={handleChangeEmail} className="p-4 rounded-2xl bg-black/60 border border-neutral-800 space-y-3">
         <div className="flex items-center justify-between gap-2">
           <span className="text-xs font-black uppercase tracking-wider text-white flex items-center gap-1.5">
             <Mail size={14} className="text-sky-400" />
-            Change Admin Email
+            Change / Transfer Admin Email
           </span>
-          <span className="text-[10px] font-semibold text-sky-400">Instant Update</span>
+          <span className="text-[10px] font-semibold text-sky-400">Revokes Old Email</span>
         </div>
 
         <input
@@ -321,7 +464,7 @@ export default function AdminCredentialsCard() {
           className="w-full min-h-[44px] bg-sky-600 hover:bg-sky-500 text-white rounded-xl text-xs font-black uppercase tracking-widest flex items-center justify-center gap-2 disabled:opacity-50"
         >
           {emailLoading ? <Loader2 size={15} className="animate-spin" /> : <Mail size={15} />}
-          Confirm &amp; Update Email
+          Confirm &amp; Update Admin Email
         </button>
       </form>
 

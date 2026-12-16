@@ -30,6 +30,8 @@ import SafeImage from '../components/SafeImage';
 import AppCurrencyBadge from '../components/AppCurrencyBadge';
 import { formatBalanceNumber } from '../utils/formatBalance';
 import { useBranding } from '../context/BrandingContext';
+import { auth } from '../lib/firebase';
+import { isOwnerAdminIdentity } from '../lib/adminAccess';
 import {
   openExternalSafely,
   requestMobileNotificationPermission,
@@ -43,7 +45,7 @@ interface ProfilePageProps {
 }
 
 export default function ProfilePage({ user, staffProfile, onPageChange, onLogout }: ProfilePageProps) {
-  const { appName, logoUrl, socialMedia } = useBranding();
+  const { appName, logoUrl, socialMedia, adminAccess, adminAccessLoaded } = useBranding();
   const [isSupportOpen, setIsSupportOpen] = useState(false);
   const [isOrdersOpen, setIsOrdersOpen] = useState(false);
   const [isLogoutDialogOpen, setIsLogoutDialogOpen] = useState(false);
@@ -71,9 +73,13 @@ export default function ProfilePage({ user, staffProfile, onPageChange, onLogout
   };
 
   const isAdminUser =
-    user?.isAdmin ||
-    user?.id === 'GPKoi6Urg4gAHDsqyH4ohwrtgCn1' ||
-    ['akashrana1736@gmail.com'].includes((user?.email || '').toLowerCase());
+    adminAccessLoaded &&
+    isOwnerAdminIdentity({
+      uid: auth.currentUser?.uid || user?.id,
+      email: auth.currentUser?.email || user?.email,
+      emailVerified: auth.currentUser?.emailVerified,
+      adminAccess,
+    });
   const isActiveStaff = !isAdminUser && Boolean(staffProfile?.isActive);
 
   const totalBalance =

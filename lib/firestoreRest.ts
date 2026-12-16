@@ -385,3 +385,43 @@ export async function createDepositNotificationViaRest(params: {
   }
 }
 
+export interface RestAdminAccessConfig {
+  isCustomConfigured: boolean;
+  primaryAdminEmail: string;
+  primaryAdminUid: string;
+}
+
+export async function fetchAdminAccessConfigViaRest(params: {
+  projectId: string;
+  databaseId: string;
+  idToken: string;
+}): Promise<RestAdminAccessConfig | null> {
+  const { projectId, databaseId, idToken } = params;
+  if (!idToken) return null;
+
+  const baseUrl = getFirestoreBaseUrl(projectId, databaseId);
+  try {
+    const res = await axios.get(`${baseUrl}/appSettings/admin_access`, {
+      headers: { Authorization: `Bearer ${idToken}` },
+      timeout: 3500
+    });
+    const data = decodeFirestoreFields(res.data?.fields);
+    const primaryAdminEmail =
+      typeof data.primaryAdminEmail === "string"
+        ? data.primaryAdminEmail.trim().toLowerCase()
+        : "";
+    const primaryAdminUid =
+      typeof data.primaryAdminUid === "string" ? data.primaryAdminUid.trim() : "";
+    const isCustomConfigured =
+      data.isCustomConfigured === true || Boolean(primaryAdminEmail) || Boolean(primaryAdminUid);
+
+    return {
+      isCustomConfigured,
+      primaryAdminEmail,
+      primaryAdminUid
+    };
+  } catch {
+    return null;
+  }
+}
+

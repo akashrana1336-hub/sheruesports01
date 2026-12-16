@@ -34,6 +34,12 @@ import {
 } from 'firebase/firestore';
 import { auth, db, handleFirestoreError, OperationType } from '../lib/firebase';
 import { StaffMember, StaffPermissions, User } from '../types';
+import { useBranding } from '../context/BrandingContext';
+import {
+  BOOTSTRAP_ADMIN_EMAIL,
+  BOOTSTRAP_ADMIN_UID,
+  isOwnerAdminIdentity,
+} from '../lib/adminAccess';
 
 interface AdminStaffTabProps {
   users: User[];
@@ -166,9 +172,6 @@ const PERMISSION_ITEMS: {
   },
 ];
 
-const PRIMARY_ADMIN_UID = 'GPKoi6Urg4gAHDsqyH4ohwrtgCn1';
-const PRIMARY_ADMIN_EMAIL = 'akashrana1736@gmail.com';
-
 function getInitials(name: string): string {
   const parts = String(name || 'S')
     .trim()
@@ -181,6 +184,7 @@ function getInitials(name: string): string {
 }
 
 export default function AdminStaffTab({ users }: AdminStaffTabProps) {
+  const { adminAccess } = useBranding();
   const [staffList, setStaffList] = useState<StaffMember[]>([]);
   const [loading, setLoading] = useState(true);
 
@@ -246,15 +250,19 @@ export default function AdminStaffTab({ users }: AdminStaffTabProps) {
     return users.filter((u) => {
       if (!u.id) return false;
       if (
-        u.id === PRIMARY_ADMIN_UID ||
-        (u.email || '').toLowerCase() === PRIMARY_ADMIN_EMAIL ||
+        isOwnerAdminIdentity({
+          uid: u.id,
+          email: u.email,
+          emailVerified: true,
+          adminAccess,
+        }) ||
         u.isAdmin
       ) {
         return false;
       }
       return true;
     });
-  }, [users]);
+  }, [users, adminAccess]);
 
   const candidateSuggestions = useMemo(() => {
     const q = userSearch.trim().toLowerCase();
@@ -376,8 +384,8 @@ export default function AdminStaffTab({ users }: AdminStaffTabProps) {
           roleLabel: cleanRole,
           isActive: existing ? existing.isActive : true,
           permissions,
-          addedBy: auth.currentUser?.uid || PRIMARY_ADMIN_UID,
-          addedByEmail: auth.currentUser?.email || PRIMARY_ADMIN_EMAIL,
+          addedBy: auth.currentUser?.uid || adminAccess.primaryAdminUid || BOOTSTRAP_ADMIN_UID,
+          addedByEmail: auth.currentUser?.email || adminAccess.primaryAdminEmail || BOOTSTRAP_ADMIN_EMAIL,
           updatedAt: serverTimestamp(),
           ...(existing?.createdAt ? {} : { createdAt: serverTimestamp() }),
         },

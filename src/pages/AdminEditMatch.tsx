@@ -20,6 +20,8 @@ import {
   spawnNextDateMatch,
 } from '../utils/autoMatchScheduler';
 import { formatMatchTime } from '../utils/dateUtils';
+import { useBranding } from '../context/BrandingContext';
+import { isOwnerAdminIdentity } from '../lib/adminAccess';
 
 interface GameModeOption extends GameMode {
   docId?: string;
@@ -71,9 +73,15 @@ const PRESET_MATCH_THUMBNAILS = [
 
 export default function AdminEditMatch({ onPageChange, staffProfile }: AdminEditMatchProps) {
   const { id: matchId } = useParams();
+  const { adminAccess } = useBranding();
   const uid = auth.currentUser?.uid;
   const email = (auth.currentUser?.email || '').toLowerCase();
-  const isOwnerAdmin = uid === 'GPKoi6Urg4gAHDsqyH4ohwrtgCn1' || email === 'akashrana1736@gmail.com';
+  const isOwnerAdmin = isOwnerAdminIdentity({
+    uid,
+    email,
+    emailVerified: auth.currentUser?.emailVerified,
+    adminAccess,
+  });
   const backTargetPage = isOwnerAdmin ? Page.ADMIN : Page.STAFF;
   const [loading, setLoading] = useState(true);
   const [isProcessing, setIsProcessing] = useState(false);

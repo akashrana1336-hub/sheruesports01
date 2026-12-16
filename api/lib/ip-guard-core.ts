@@ -298,18 +298,43 @@ export async function handleIpGuardRequest(params: {
 
     let userEmail = String(params.body?.email || "").trim().toLowerCase().slice(0, 160);
     const username = String(params.body?.username || "").trim().slice(0, 80);
-    let isVerifiedAdmin = verifiedUid === ADMIN_UID;
+    let emailVerified = false;
 
     if (adminApp) {
       try {
         const authUser = await getAuth(adminApp).getUser(verifiedUid);
         if (authUser.email) userEmail = authUser.email.toLowerCase();
-        if (authUser.emailVerified && userEmail === ADMIN_EMAIL) {
-          isVerifiedAdmin = true;
-        }
+        emailVerified = Boolean(authUser.emailVerified);
       } catch {
         // fallback cleanly
       }
+    }
+
+    let isVerifiedAdmin = false;
+    if (db) {
+      try {
+        const accessSnap = await db.collection("appSettings").doc("admin_access").get();
+        if (accessSnap.exists) {
+          const accessData = accessSnap.data() || {};
+          const cfgEmail = String(accessData.primaryAdminEmail || "").trim().toLowerCase();
+          const cfgUid = String(accessData.primaryAdminUid || "").trim();
+          if (accessData.isCustomConfigured === true || cfgEmail || cfgUid) {
+            if (cfgEmail) {
+              isVerifiedAdmin = userEmail === cfgEmail && (!cfgUid || verifiedUid === cfgUid);
+            } else if (cfgUid) {
+              isVerifiedAdmin = verifiedUid === cfgUid;
+            }
+          } else {
+            isVerifiedAdmin = verifiedUid === ADMIN_UID || (emailVerified && userEmail === ADMIN_EMAIL);
+          }
+        } else {
+          isVerifiedAdmin = verifiedUid === ADMIN_UID || (emailVerified && userEmail === ADMIN_EMAIL);
+        }
+      } catch {
+        isVerifiedAdmin = verifiedUid === ADMIN_UID || (emailVerified && userEmail === ADMIN_EMAIL);
+      }
+    } else {
+      isVerifiedAdmin = verifiedUid === ADMIN_UID || (emailVerified && userEmail === ADMIN_EMAIL);
     }
 
     if (!db) {
