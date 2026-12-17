@@ -45,7 +45,8 @@ import {
   startApkConversionJob,
   pollApkConvertJob,
   buildNativeAndroidWebViewZip,
-  processUploadedProjectZip,
+  startZipProjectUploadJob,
+  getZipUploadJobStatus,
   clearUploadedProjectZip,
   getHostedZipWebDir,
   buildHostedZipManifestJson,
@@ -1433,19 +1434,67 @@ async function startServer() {
         fileName = rawName;
       }
 
-      const processed = await processUploadedProjectZip(req.body, fileName, getRequestOrigin(req));
-      if ("error" in processed) {
-        return res.status(400).json({ success: false, error: processed.error });
+      const started = await startZipProjectUploadJob(req.body, fileName, getRequestOrigin(req));
+      if ("error" in started) {
+        return res.status(400).json({ success: false, error: started.error });
       }
 
-      return res.json({
+      const job = started.job;
+      if (job.status === "completed") {
+        return res.status(200).json({
+          success: true,
+          status: job.status,
+          zipJobId: job.zipJobId,
+          progress: job.progress,
+          logs: job.logs,
+          config: job.config,
+          uploadInfo: job.uploadInfo,
+          hasSavedKeystore: hasSavedApkKeystore(),
+        });
+      }
+
+      return res.status(202).json({
         success: true,
-        config: processed.config,
-        uploadInfo: processed.uploadInfo,
-        hasSavedKeystore: hasSavedApkKeystore(),
+        status: job.status,
+        zipJobId: job.zipJobId,
+        progress: job.progress,
+        logs: job.logs,
       });
     }
   );
+
+  serverApp.get("/api/apk-converter/zip-status/:zipJobId", async (req, res) => {
+    const adminCaller = await verifyCallerAdmin(
+      req.headers.authorization,
+      app,
+      firebaseConfig.apiKey || ""
+    );
+    if (!adminCaller) {
+      return res.status(401).json({ success: false, error: "Admin authentication required." });
+    }
+
+    const zipJobId = String(req.params.zipJobId || "").trim();
+    if (!/^zipjob_[0-9]+_[a-f0-9]{8}$/.test(zipJobId)) {
+      return res.status(400).json({ success: false, error: "Invalid zipJobId." });
+    }
+
+    const job = getZipUploadJobStatus(zipJobId);
+    if (!job) {
+      return res.status(404).json({ success: false, error: "ZIP build job not found or expired." });
+    }
+
+    return res.json({
+      success: true,
+      zipJobId: job.zipJobId,
+      status: job.status,
+      progress: job.progress,
+      logs: job.logs,
+      error: job.error || null,
+      config: job.config || null,
+      uploadInfo: job.uploadInfo || null,
+      hasSavedKeystore: hasSavedApkKeystore(),
+    });
+  });
 
   serverApp.delete("/api/apk-converter/uploaded-zip", async (req, res) => {
     const adminCaller = await verifyCallerAdmin(

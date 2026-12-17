@@ -89,6 +89,20 @@ export interface ApkConvertJobState {
   result?: ApkBuildArtifactInfo;
 }
 
+export interface ZipUploadBuildJobState {
+  zipJobId: string;
+  zipId: string;
+  fileName: string;
+  status: "building" | "completed" | "failed";
+  progress: number;
+  logs: string[];
+  error?: string;
+  startedAt: number;
+  finishedAt?: number;
+  config?: ApkConverterConfig;
+  uploadInfo?: UploadedZipInfo;
+}
+
 export const ADMIN_PRIMARY_UID = "7vyhXWfm6yel1Xw9Iw3xBYC2lM62";
 export const ADMIN_PRIMARY_EMAIL = "sheruesports@outlook.com";
 
@@ -104,6 +118,7 @@ const KEYSTORE_PATH = path.join(KEYSTORE_DIR, "release.keystore");
 const KEYSTORE_META_PATH = path.join(KEYSTORE_DIR, "keystore-meta.json");
 
 const activeConvertJobs = new Map<string, ApkConvertJobState>();
+const activeZipJobs = new Map<string, ZipUploadBuildJobState>();
 const cloudAccessTokens = new Map<string, string>();
 const backgroundPollTimers = new Map<string, NodeJS.Timeout>();
 const finalizingJobs = new Set<string>();
@@ -1235,11 +1250,209 @@ function rewriteRootRelativeAssetsInHtml(webDir: string, previewPrefix: string):
   return { detectedTitle, iconFile };
 }
 
-export async function processUploadedProjectZip(
+function finalizeExtractedWebRoot(
+  zipId: string,
+  webRootDir: string,
+  originalFileName: string,
+  detectedOrigin?: string
+): { config: ApkConverterConfig; uploadInfo: UploadedZipInfo } {
+  const oldCfg = loadApkConverterConfig(detectedOrigin);
+  if (oldCfg.uploadedZip?.zipId) {
+    const oldFolder = path.resolve(HOSTED_ZIPS_DIR, oldCfg.uploadedZip.zipId);
+    if (oldFolder.startsWith(HOSTED_ZIPS_DIR + path.sep)) {
+      fs.rmSync(oldFolder, { recursive: true, force: true });
+    }
+  }
+
+  const targetRoot = path.join(HOSTED_ZIPS_DIR, zipId);
+  const targetWebDir = path.join(targetRoot, "web");
+  const { fileCount, totalBytes } = copyDirRecursiveSafe(webRootDir, targetWebDir);
+
+  const previewPath = `/hosted-apps/${zipId}`;
+  const { detectedTitle, iconFile } = rewriteRootRelativeAssetsInHtml(targetWebDir, previewPath);
+
+  const defaultIconDisk = path.resolve(process.cwd(), "public", "app-icon-512.png");
+  const hostedIconPath = path.join(targetWebDir, "app-icon-512.png");
+  if (!fs.existsSync(hostedIconPath)) {
+    if (iconFile && fs.existsSync(path.join(targetWebDir, iconFile))) {
+      fs.copyFileSync(path.join(targetWebDir, iconFile), hostedIconPath);
+    } else if (fs.existsSync(defaultIconDisk)) {
+      fs.copyFileSync(defaultIconDisk, hostedIconPath);
+    }
+  }
+
+  const origin = resolveDefaultLiveUrl(detectedOrigin);
+  const liveUrl = `${origin}${previewPath}/`;
+
+  const cleanName = detectedTitle || oldCfg.appName;
+  const cleanShort = cleanName.replace(/\s+/g, "").slice(0, 16) || oldCfg.shortName;
+
+  const uploadInfo: UploadedZipInfo = {
+    zipId,
+    fileName: path.basename(originalFileName || "project.zip"),
+    projectKind: "web_build",
+    fileCount,
+    totalBytes,
+    previewPath: `${previewPath}/`,
+    liveUrl,
+    detectedAppName: detectedTitle,
+    uploadedAt: Date.now(),
+  };
+
+  const nextCfg: ApkConverterConfig = {
+    ...oldCfg,
+    appName: cleanName,
+    shortName: cleanShort,
+    sourceType: "uploaded_zip",
+    uploadedZip: uploadInfo,
+    appUrl: liveUrl.replace(/\/+$/, ""),
+    iconUrl: `${previewPath}/app-icon-512.png`,
+    maskableIconUrl: `${previewPath}/app-icon-512.png`,
+  };
+
+  fs.writeFileSync(
+    path.join(targetWebDir, "manifest.json"),
+    JSON.stringify(buildHostedZipManifestJson(zipId, nextCfg), null, 2),
+    "utf8"
+  );
+
+  const saved = saveApkConverterConfig(nextCfg);
+  return { config: saved, uploadInfo };
+}
+
+async function compileAndHostSourceZip(
+  job: ZipUploadBuildJobState,
+  stageDir: string,
+  sourceRoot: string,
+  detectedOrigin?: string
+): Promise<void> {
+  const nmPath = path.join(sourceRoot, "node_modules");
+  const rootNmPath = path.join(process.cwd(), "node_modules");
+  const progressPulse = setInterval(() => {
+    if (job.status !== "building") return;
+    if (job.progress < 84) {
+      job.progress = Math.min(84, job.progress + 3);
+    }
+  }, 900);
+
+  try {
+    const pkgJsonPath = path.join(sourceRoot, "package.json");
+    const pkg = fs.existsSync(pkgJsonPath) ? JSON.parse(fs.readFileSync(pkgJsonPath, "utf8")) : {};
+    const deps = Object.keys(pkg.dependencies || {});
+    const devDeps = Object.keys(pkg.devDependencies || {}).filter((name) => !name.startsWith("@types/"));
+    const requiredPkgs = Array.from(new Set([...deps, ...devDeps]));
+
+    const missingPkgs = requiredPkgs.filter((name) => !fs.existsSync(path.join(rootNmPath, name)));
+
+    if (!fs.existsSync(nmPath)) {
+      if (missingPkgs.length === 0 && fs.existsSync(rootNmPath)) {
+        fs.symlinkSync(rootNmPath, nmPath, "dir");
+        job.progress = 38;
+        job.logs.push("Linked shared runtime dependencies instantly.");
+      } else {
+        job.progress = 30;
+        job.logs.push(`Installing ${missingPkgs.length} project package(s) cleanly...`);
+        await execFile("npm", ["install", "--no-audit", "--no-fund", "--prefer-offline", "--loglevel=error"], {
+          cwd: sourceRoot,
+          timeout: 120000,
+        });
+        job.progress = 52;
+        job.logs.push("Dependencies installed.");
+      }
+    }
+
+    const aistudioShots = path.join(sourceRoot, "public", "assets", "aistudio");
+    if (fs.existsSync(aistudioShots)) {
+      try {
+        fs.rmSync(aistudioShots, { recursive: true, force: true });
+      } catch {
+        // non-fatal
+      }
+    }
+
+    const outDirName = "dist_apk_build";
+    const outDirPath = path.join(sourceRoot, outDirName);
+    const viteBinLocal = path.join(nmPath, "vite", "bin", "vite.js");
+    const viteBinRoot = path.join(rootNmPath, "vite", "bin", "vite.js");
+
+    job.progress = Math.max(job.progress, 56);
+    job.logs.push("Compiling TypeScript & React bundle (vite build)...");
+
+    if (fs.existsSync(viteBinLocal) || fs.existsSync(viteBinRoot)) {
+      const bin = fs.existsSync(viteBinLocal) ? viteBinLocal : viteBinRoot;
+      await execFile("node", [bin, "build", "--base=./", "--outDir", outDirName], {
+        cwd: sourceRoot,
+        env: { ...process.env, NODE_ENV: "production" },
+        timeout: 120000,
+      });
+    } else if (pkg?.scripts?.build) {
+      await execFile("npm", ["run", "build"], {
+        cwd: sourceRoot,
+        env: { ...process.env, NODE_ENV: "production" },
+        timeout: 120000,
+      });
+    } else {
+      throw new Error("No Vite or build script found inside package.json.");
+    }
+
+    let builtWebDir = outDirPath;
+    if (!fs.existsSync(path.join(builtWebDir, "index.html"))) {
+      for (const candidateName of ["dist", "build", "out", "www"]) {
+        const candidate = path.join(sourceRoot, candidateName);
+        if (fs.existsSync(path.join(candidate, "index.html"))) {
+          builtWebDir = candidate;
+          break;
+        }
+      }
+    }
+
+    if (!fs.existsSync(path.join(builtWebDir, "index.html"))) {
+      throw new Error("Project compiled but did not generate dist/index.html.");
+    }
+
+    job.progress = 90;
+    job.logs.push("Packaging compiled bundle, manifest & direct permissions...");
+
+    const { config, uploadInfo } = finalizeExtractedWebRoot(job.zipId, builtWebDir, job.fileName, detectedOrigin);
+    job.config = config;
+    job.uploadInfo = uploadInfo;
+    job.status = "completed";
+    job.progress = 100;
+    job.finishedAt = Date.now();
+    job.logs.push(`Compiled & hosted live (${uploadInfo.fileCount} files, ${(uploadInfo.totalBytes / (1024 * 1024)).toFixed(2)} MB).`);
+  } catch (err: any) {
+    const rawDetail = String(err?.stderr || err?.message || "Failed to compile uploaded project ZIP.");
+    job.status = "failed";
+    job.progress = 100;
+    job.finishedAt = Date.now();
+    job.error = rawDetail.slice(0, 320);
+    job.logs.push(`Build failed: ${job.error}`);
+  } finally {
+    clearInterval(progressPulse);
+    try {
+      if (fs.existsSync(nmPath) && fs.lstatSync(nmPath).isSymbolicLink()) {
+        fs.unlinkSync(nmPath);
+      }
+    } catch {
+      // ignore symlink cleanup error
+    }
+    try {
+      fs.rmSync(stageDir, { recursive: true, force: true });
+    } catch {
+      // ignore stage cleanup error
+    }
+  }
+}
+
+export function getZipUploadJobStatus(zipJobId: string): ZipUploadBuildJobState | null {
+  return activeZipJobs.get(zipJobId) || null;
+}
+
+export async function startZipProjectUploadJob(
   zipBuffer: Buffer,
   originalFileName: string,
   detectedOrigin?: string
-): Promise<{ ok: true; config: ApkConverterConfig; uploadInfo: UploadedZipInfo } | { ok: false; error: string }> {
+): Promise<{ ok: true; job: ZipUploadBuildJobState } | { ok: false; error: string }> {
   ensureDirectories();
 
   if (!zipBuffer || zipBuffer.length < 22) {
@@ -1253,6 +1466,7 @@ export async function processUploadedProjectZip(
   }
 
   const zipId = `zip_${Date.now()}_${crypto.randomBytes(3).toString("hex")}`;
+  const zipJobId = `zipjob_${Date.now()}_${crypto.randomBytes(4).toString("hex")}`;
   const stageDir = path.join(DATA_DIR, `stage_${zipId}`);
   const tempZipPath = path.join(stageDir, "upload.zip");
   const extractDir = path.join(stageDir, "extracted");
@@ -1264,25 +1478,32 @@ export async function processUploadedProjectZip(
     await execFile("unzip", ["-oq", tempZipPath, "-d", extractDir], { timeout: 30000 });
 
     const detected = detectWebRootFolder(extractDir);
-    if (detected.kind === "web_source_unbuilt") {
-      return {
-        ok: false,
-        error:
-          "This ZIP contains raw TypeScript/React source code without a compiled dist/ folder. Run 'npm run build' and upload the ZIP containing dist/ (or index.html + JS/CSS assets) so the APK loads without errors.",
+    if (detected.kind === "web_source_unbuilt" && detected.webRoot) {
+      const job: ZipUploadBuildJobState = {
+        zipJobId,
+        zipId,
+        fileName: path.basename(originalFileName || "project.zip"),
+        status: "building",
+        progress: 22,
+        logs: [
+          "Raw TypeScript/React source ZIP detected.",
+          "Preparing automatic production build so your APK runs live without errors...",
+        ],
+        startedAt: Date.now(),
       };
+      activeZipJobs.set(zipJobId, job);
+      void compileAndHostSourceZip(job, stageDir, detected.webRoot, detectedOrigin);
+      return { ok: true, job };
     }
 
     if (detected.kind === "android_project" && detected.androidRoot) {
       const current = loadApkConverterConfig(detectedOrigin);
       let pkg = current.packageId;
-      let label = current.appName;
       const manifestPath = fs.existsSync(path.join(detected.androidRoot, "app", "src", "main", "AndroidManifest.xml"))
         ? path.join(detected.androidRoot, "app", "src", "main", "AndroidManifest.xml")
         : path.join(detected.androidRoot, "AndroidManifest.xml");
       const gradlePath = path.join(detected.androidRoot, "app", "build.gradle.kts");
       const gradleGroovyPath = path.join(detected.androidRoot, "app", "build.gradle");
-      const stringsPath = path.join(detected.androidRoot, "app", "src", "main", "res", "values", "strings.xml");
-
       const manifestXml = fs.existsSync(manifestPath) ? fs.readFileSync(manifestPath, "utf8") : "";
       const gradleSrc = fs.existsSync(gradlePath)
         ? fs.readFileSync(gradlePath, "utf8")
@@ -1294,106 +1515,86 @@ export async function processUploadedProjectZip(
         manifestXml.match(/package=["']([^"']+)["']/);
       if (pkgMatch?.[1]) pkg = pkgMatch[1].trim();
 
-      if (fs.existsSync(stringsPath)) {
-        const sXml = fs.readFileSync(stringsPath, "utf8");
-        const nameMatch = sXml.match(/<string[^>]+name=["']app_name["'][^>]*>([^<]+)<\/string>/);
-        if (nameMatch?.[1]) label = nameMatch[1].trim();
-      }
-
       const wwwDir = path.join(detected.androidRoot, "app", "src", "main", "assets", "www");
       if (!fs.existsSync(path.join(wwwDir, "index.html"))) {
+        try {
+          fs.rmSync(stageDir, { recursive: true, force: true });
+        } catch {
+          // ignore
+        }
         return {
           ok: false,
           error:
             "Android Studio project ZIP detected (Package: " +
             pkg +
-            "). This container builds APKs from web bundles (dist/ or HTML/JS/CSS ZIP) or live HTTPS URLs. Upload your web build ZIP or open the Android ZIP in Android Studio.",
+            "). Upload a web source ZIP or built dist/ ZIP to host & convert into an APK.",
         };
       }
       detected.webRoot = wwwDir;
     }
 
     if (!detected.webRoot || !fs.existsSync(path.join(detected.webRoot, "index.html"))) {
+      try {
+        fs.rmSync(stageDir, { recursive: true, force: true });
+      } catch {
+        // ignore
+      }
       return {
         ok: false,
-        error: "Could not find index.html inside your ZIP archive. Upload a web project ZIP containing index.html or dist/.",
+        error: "Could not find index.html or Vite project files inside your ZIP archive.",
       };
     }
 
-    const oldCfg = loadApkConverterConfig(detectedOrigin);
-    if (oldCfg.uploadedZip?.zipId) {
-      const oldFolder = path.resolve(HOSTED_ZIPS_DIR, oldCfg.uploadedZip.zipId);
-      if (oldFolder.startsWith(HOSTED_ZIPS_DIR + path.sep)) {
-        fs.rmSync(oldFolder, { recursive: true, force: true });
-      }
+    const { config, uploadInfo } = finalizeExtractedWebRoot(zipId, detected.webRoot, originalFileName, detectedOrigin);
+    try {
+      fs.rmSync(stageDir, { recursive: true, force: true });
+    } catch {
+      // ignore
     }
 
-    const targetRoot = path.join(HOSTED_ZIPS_DIR, zipId);
-    const targetWebDir = path.join(targetRoot, "web");
-    const { fileCount, totalBytes } = copyDirRecursiveSafe(detected.webRoot, targetWebDir);
-
-    const previewPath = `/hosted-apps/${zipId}`;
-    const { detectedTitle, iconFile } = rewriteRootRelativeAssetsInHtml(targetWebDir, previewPath);
-
-    const defaultIconDisk = path.resolve(process.cwd(), "public", "app-icon-512.png");
-    const hostedIconPath = path.join(targetWebDir, "app-icon-512.png");
-    if (!fs.existsSync(hostedIconPath)) {
-      if (iconFile && fs.existsSync(path.join(targetWebDir, iconFile))) {
-        fs.copyFileSync(path.join(targetWebDir, iconFile), hostedIconPath);
-      } else if (fs.existsSync(defaultIconDisk)) {
-        fs.copyFileSync(defaultIconDisk, hostedIconPath);
-      }
-    }
-
-    const origin = resolveDefaultLiveUrl(detectedOrigin);
-    const liveUrl = `${origin}${previewPath}/`;
-
-    const cleanName = detectedTitle || oldCfg.appName;
-    const cleanShort = cleanName.replace(/\s+/g, "").slice(0, 16) || oldCfg.shortName;
-
-    const uploadInfo: UploadedZipInfo = {
+    const job: ZipUploadBuildJobState = {
+      zipJobId,
       zipId,
-      fileName: path.basename(originalFileName || "project.zip"),
-      projectKind: "web_build",
-      fileCount,
-      totalBytes,
-      previewPath: `${previewPath}/`,
-      liveUrl,
-      detectedAppName: detectedTitle,
-      uploadedAt: Date.now(),
+      fileName: uploadInfo.fileName,
+      status: "completed",
+      progress: 100,
+      logs: [`Built web bundle extracted & hosted live (${uploadInfo.fileCount} files).`],
+      startedAt: Date.now(),
+      finishedAt: Date.now(),
+      config,
+      uploadInfo,
     };
-
-    const nextCfg: ApkConverterConfig = {
-      ...oldCfg,
-      appName: cleanName,
-      shortName: cleanShort,
-      sourceType: "uploaded_zip",
-      uploadedZip: uploadInfo,
-      appUrl: liveUrl.replace(/\/+$/, ""),
-      iconUrl: `${previewPath}/app-icon-512.png`,
-      maskableIconUrl: `${previewPath}/app-icon-512.png`,
-    };
-
-    fs.writeFileSync(
-      path.join(targetWebDir, "manifest.json"),
-      JSON.stringify(buildHostedZipManifestJson(zipId, nextCfg), null, 2),
-      "utf8"
-    );
-
-    const saved = saveApkConverterConfig(nextCfg);
-    return { ok: true, config: saved, uploadInfo };
+    activeZipJobs.set(zipJobId, job);
+    return { ok: true, job };
   } catch (err: any) {
-    return {
-      ok: false,
-      error: err?.message || "Failed to extract and prepare uploaded project ZIP.",
-    };
-  } finally {
     try {
       fs.rmSync(stageDir, { recursive: true, force: true });
     } catch {
       // ignore stage cleanup errors
     }
+    return {
+      ok: false,
+      error: err?.message || "Failed to extract uploaded project ZIP.",
+    };
   }
+}
+
+export async function processUploadedProjectZip(
+  zipBuffer: Buffer,
+  originalFileName: string,
+  detectedOrigin?: string
+): Promise<{ ok: true; config: ApkConverterConfig; uploadInfo: UploadedZipInfo } | { ok: false; error: string }> {
+  const started = await startZipProjectUploadJob(zipBuffer, originalFileName, detectedOrigin);
+  if ("error" in started) {
+    return { ok: false, error: started.error };
+  }
+  if (started.job.status === "completed" && started.job.config && started.job.uploadInfo) {
+    return { ok: true, config: started.job.config, uploadInfo: started.job.uploadInfo };
+  }
+  return {
+    ok: false,
+    error: "Source project ZIP requires compilation. Use async zip-status polling.",
+  };
 }
 
 export function buildHostedZipManifestJson(zipId: string, cfg: ApkConverterConfig) {
@@ -1546,6 +1747,14 @@ export function buildNativeAndroidWebViewZip(cfg: ApkConverterConfig): { fileNam
   const startUrl = cfg.appUrl.includes("?")
     ? `${cfg.appUrl}&source=apk&app_mode=1`
     : `${cfg.appUrl}/?source=apk&app_mode=1`;
+  const hasBundledWww = Boolean(
+    cfg.sourceType === "uploaded_zip" &&
+      cfg.uploadedZip?.zipId &&
+      (() => {
+        const d = getHostedZipWebDir(cfg.uploadedZip.zipId);
+        return Boolean(d && fs.existsSync(path.join(d, "index.html")));
+      })()
+  );
 
   const manifestPerms = [
     `<uses-permission android:name="android.permission.INTERNET" />`,
@@ -1627,6 +1836,7 @@ import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
@@ -1635,11 +1845,15 @@ import androidx.activity.OnBackPressedCallback
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
+import androidx.webkit.WebViewAssetLoader
 
 class MainActivity : ComponentActivity() {
     private lateinit var webView: WebView
     private var filePathCallback: ValueCallback<Array<Uri>>? = null
+    private val localBundleUrl = "https://appassets.androidplatform.net/assets/www/index.html"
+    private val hasBundledWww = ${hasBundledWww ? "true" : "false"}
     private val targetUrl = "${startUrl}"
+    private val initialLaunchUrl = if (hasBundledWww && targetUrl.contains("ais-dev-")) localBundleUrl else targetUrl
     private val promptOnLaunch = ${cfg.promptPermissionsOnLaunch ? "true" : "false"}
 
     private val permissionLauncher =
@@ -1693,9 +1907,24 @@ class MainActivity : ComponentActivity() {
         settings.cacheMode = WebSettings.LOAD_DEFAULT
         settings.mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
 
+        val assetLoader = WebViewAssetLoader.Builder()
+            .addPathHandler("/assets/", WebViewAssetLoader.AssetsPathHandler(this))
+            .build()
+
         webView.addJavascriptInterface(AndroidBridge(), "Android")
 
         webView.webViewClient = object : WebViewClient() {
+            override fun shouldInterceptRequest(
+                view: WebView?,
+                request: WebResourceRequest?
+            ): WebResourceResponse? {
+                val url = request?.url ?: return null
+                if (url.host == "appassets.androidplatform.net") {
+                    return assetLoader.shouldInterceptRequest(url)
+                }
+                return null
+            }
+
             override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
                 val url = request?.url?.toString() ?: return false
                 if (url.startsWith("http://") || url.startsWith("https://")) {
@@ -1711,11 +1940,15 @@ class MainActivity : ComponentActivity() {
 
             override fun onReceivedError(view: WebView?, request: WebResourceRequest?, error: WebResourceError?) {
                 if (request?.isForMainFrame == true) {
+                    if (hasBundledWww && view?.url != localBundleUrl) {
+                        view?.loadUrl(localBundleUrl)
+                        return
+                    }
                     val safeHtml = """
                         <html><body style="background:${cfg.backgroundColor};color:#fff;font-family:sans-serif;display:flex;flex-direction:column;align-items:center;justify-content:center;height:100vh;margin:0;text-align:center;padding:24px;">
                         <h2 style="margin-bottom:8px;">Connection Interrupted</h2>
                         <p style="color:#9ca3af;font-size:14px;margin-bottom:20px;">Tap below to reload ${xmlEscape(cfg.appName)}.</p>
-                        <button onclick="window.location.href='$targetUrl'" style="background:#f59e0b;color:#000;border:none;padding:12px 24px;border-radius:12px;font-weight:bold;font-size:14px;">Retry Now</button>
+                        <button onclick="window.location.href='$initialLaunchUrl'" style="background:#f59e0b;color:#000;border:none;padding:12px 24px;border-radius:12px;font-weight:bold;font-size:14px;">Retry Now</button>
                         </body></html>
                     """.trimIndent()
                     view?.loadDataWithBaseURL(null, safeHtml, "text/html", "UTF-8", null)
@@ -1724,7 +1957,7 @@ class MainActivity : ComponentActivity() {
 
             override fun onRenderProcessGone(view: WebView?, detail: RenderProcessGoneDetail?): Boolean {
                 try {
-                    webView.loadUrl(targetUrl)
+                    webView.loadUrl(initialLaunchUrl)
                 } catch (_: Throwable) {}
                 return true
             }
@@ -1777,7 +2010,7 @@ class MainActivity : ComponentActivity() {
             requestDirectRuntimePermissions()
         }
 
-        webView.loadUrl(targetUrl)
+        webView.loadUrl(initialLaunchUrl)
     }
 
     private fun requiredRuntimePermissions(): List<String> {
@@ -1906,6 +2139,7 @@ android {
 dependencies {
     implementation("androidx.core:core-ktx:1.13.1")
     implementation("androidx.activity:activity-ktx:1.9.2")
+    implementation("androidx.webkit:webkit:1.11.0")
 }
 `;
 

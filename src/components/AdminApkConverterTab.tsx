@@ -154,6 +154,8 @@ export default function AdminApkConverterTab() {
   const [uploadingIcon, setUploadingIcon] = useState(false);
   const [uploadingZip, setUploadingZip] = useState(false);
   const [zipUploadPct, setZipUploadPct] = useState(0);
+  const [zipStageLabel, setZipStageLabel] = useState('');
+  const [zipBuildLogs, setZipBuildLogs] = useState<string[]>([]);
   const [removingZip, setRemovingZip] = useState(false);
   const [converting, setConverting] = useState(false);
   const [downloadingZip, setDownloadingZip] = useState(false);
@@ -168,12 +170,17 @@ export default function AdminApkConverterTab() {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const zipInputRef = useRef<HTMLInputElement | null>(null);
   const pollTimerRef = useRef<number | null>(null);
+  const zipPollTimerRef = useRef<number | null>(null);
   const elapsedTimerRef = useRef<number | null>(null);
 
   const clearTimers = () => {
     if (pollTimerRef.current !== null) {
       window.clearInterval(pollTimerRef.current);
       pollTimerRef.current = null;
+    }
+    if (zipPollTimerRef.current !== null) {
+      window.clearInterval(zipPollTimerRef.current);
+      zipPollTimerRef.current = null;
     }
     if (elapsedTimerRef.current !== null) {
       window.clearInterval(elapsedTimerRef.current);
@@ -347,8 +354,15 @@ export default function AdminApkConverterTab() {
       return;
     }
 
+    if (zipPollTimerRef.current !== null) {
+      window.clearInterval(zipPollTimerRef.current);
+      zipPollTimerRef.current = null;
+    }
+
     setUploadingZip(true);
     setZipUploadPct(5);
+    setZipStageLabel('Uploading project ZIP...');
+    setZipBuildLogs(['Uploading archive to build server...']);
     setErrorMsg(null);
     setSuccessMsg(null);
 
@@ -363,7 +377,7 @@ export default function AdminApkConverterTab() {
 
         xhr.upload.onprogress = (ev) => {
           if (ev.lengthComputable && ev.total > 0) {
-            setZipUploadPct(Math.min(95, Math.round((ev.loaded / ev.total) * 95)));
+            setZipUploadPct(Math.min(20, Math.max(5, Math.round((ev.loaded / ev.total) * 20))));
           }
         };
 
@@ -383,15 +397,85 @@ export default function AdminApkConverterTab() {
         xhr.send(file);
       });
 
-      setZipUploadPct(100);
-      setConfig(data.config);
-      setHasSavedKeystore(Boolean(data.hasSavedKeystore));
-      await syncPermissionsToFirestore(data.config);
-      setSuccessMsg(
-        `Project ZIP "${data.uploadInfo?.fileName}" extracted and hosted live (${data.uploadInfo?.fileCount} files). Ready to convert to APK!`
-      );
+      if (data.status === 'completed' && data.config) {
+        setZipUploadPct(100);
+        setZipStageLabel('Hosted live');
+        setZipBuildLogs(Array.isArray(data.logs) ? data.logs : ['ZIP ready.']);
+        setConfig(data.config);
+        setHasSavedKeystore(Boolean(data.hasSavedKeystore));
+        await syncPermissionsToFirestore(data.config);
+        setSuccessMsg(
+          `Project ZIP "${data.uploadInfo?.fileName}" hosted live (${data.uploadInfo?.fileCount} files). Ready to convert to APK!`
+        );
+        setUploadingZip(false);
+        return;
+      }
+
+      const zipJobId = String(data.zipJobId || '');
+      if (!zipJobId) {
+        throw new Error('Server did not return a valid ZIP build job ID.');
+      }
+
+      setZipUploadPct(Math.max(22, Number(data.progress || 22)));
+      setZipStageLabel('Compiling source ZIP into live bundle...');
+      if (Array.isArray(data.logs)) setZipBuildLogs(data.logs);
+
+      await new Promise<void>((resolveJob, rejectJob) => {
+        const pollZip = async () => {
+          try {
+            const freshToken = await getAuthToken();
+            const stRes = await fetch(`/api/apk-converter/zip-status/${encodeURIComponent(zipJobId)}`, {
+              headers: { Authorization: `Bearer ${freshToken}` },
+            });
+            const stData = await stRes.json();
+            if (!stRes.ok || !stData?.success) {
+              throw new Error(stData?.error || 'Failed to check ZIP compile status.');
+            }
+
+            setZipUploadPct((prev) => Math.max(prev, Number(stData.progress || prev)));
+            if (Array.isArray(stData.logs)) {
+              setZipBuildLogs(stData.logs);
+            }
+
+            if (stData.status === 'completed' && stData.config) {
+              if (zipPollTimerRef.current !== null) {
+                window.clearInterval(zipPollTimerRef.current);
+                zipPollTimerRef.current = null;
+              }
+              setZipUploadPct(100);
+              setZipStageLabel('Compiled & hosted live');
+              setConfig(stData.config);
+              setHasSavedKeystore(Boolean(stData.hasSavedKeystore));
+              await syncPermissionsToFirestore(stData.config);
+              setSuccessMsg(
+                `Project ZIP "${stData.uploadInfo?.fileName}" compiled & hosted live (${stData.uploadInfo?.fileCount} files). Ready to convert to APK!`
+              );
+              resolveJob();
+            } else if (stData.status === 'failed') {
+              if (zipPollTimerRef.current !== null) {
+                window.clearInterval(zipPollTimerRef.current);
+                zipPollTimerRef.current = null;
+              }
+              rejectJob(new Error(stData.error || 'Failed to compile uploaded source ZIP.'));
+            }
+          } catch (err) {
+            if (zipPollTimerRef.current !== null) {
+              window.clearInterval(zipPollTimerRef.current);
+              zipPollTimerRef.current = null;
+            }
+            rejectJob(err);
+          }
+        };
+
+        zipPollTimerRef.current = window.setInterval(() => {
+          void pollZip();
+        }, 750);
+        window.setTimeout(() => {
+          void pollZip();
+        }, 400);
+      });
     } catch (err: any) {
-      setErrorMsg(err?.message || 'Failed to upload project ZIP.');
+      setErrorMsg(err?.message || 'Failed to process uploaded project ZIP.');
     } finally {
       setUploadingZip(false);
     }
@@ -775,7 +859,7 @@ export default function AdminApkConverterTab() {
               <div className="min-w-0">
                 <p className="text-xs font-bold text-white">Direct Project ZIP Upload (.zip)</p>
                 <p className="text-[11px] text-neutral-400 mt-0.5">
-                  Upload a built web project ZIP (index.html / dist / build) up to 85 MB. Automatically hosted live with SPA routing & manifest.
+                  Upload any web project ZIP (raw React/Vite source OR built dist/html) up to 85 MB. Automatically compiled, hosted live & APK-ready.
                 </p>
               </div>
               <button
@@ -785,15 +869,15 @@ export default function AdminApkConverterTab() {
                 className="min-h-[44px] px-4 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-60 text-xs font-bold text-white flex items-center gap-2 whitespace-nowrap shrink-0"
               >
                 {uploadingZip ? <Loader2 size={14} className="animate-spin" /> : <Upload size={14} />}
-                {uploadingZip ? 'Uploading...' : config.uploadedZip ? 'Replace ZIP' : 'Choose ZIP'}
+                {uploadingZip ? 'Building...' : config.uploadedZip ? 'Replace ZIP' : 'Choose ZIP'}
               </button>
             </div>
 
             {uploadingZip && (
-              <div className="space-y-1.5 pt-1">
-                <div className="flex items-center justify-between text-[11px] text-neutral-300">
-                  <span>Uploading & extracting project ZIP...</span>
-                  <span className="font-bold text-emerald-400 tabular-nums">{zipUploadPct}%</span>
+              <div className="space-y-2 pt-1">
+                <div className="flex items-center justify-between text-[11px] text-neutral-300 gap-2">
+                  <span className="truncate">{zipStageLabel || 'Uploading & building project ZIP...'}</span>
+                  <span className="font-bold text-emerald-400 tabular-nums shrink-0">{zipUploadPct}%</span>
                 </div>
                 <div className="w-full h-2 rounded-full bg-neutral-800 overflow-hidden">
                   <div
@@ -801,6 +885,15 @@ export default function AdminApkConverterTab() {
                     style={{ width: `${zipUploadPct}%` }}
                   />
                 </div>
+                {zipBuildLogs.length > 0 && (
+                  <div className="max-h-24 overflow-y-auto space-y-1">
+                    {zipBuildLogs.map((line, idx) => (
+                      <p key={`${idx}_${line.slice(0, 12)}`} className="text-[11px] text-neutral-400 leading-relaxed">
+                        {line}
+                      </p>
+                    ))}
+                  </div>
+                )}
               </div>
             )}
 
