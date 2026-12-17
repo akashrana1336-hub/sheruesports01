@@ -167,9 +167,9 @@ export function getDefaultApkConverterConfig(detectedOrigin?: string): ApkConver
     sourceType: "url",
     uploadedZip: null,
     appUrl: resolveDefaultLiveUrl(detectedOrigin),
-    engine: "twa_customtabs",
+    engine: "webview",
     display: "standalone",
-    orientation: "portrait",
+    orientation: "default",
     themeColor: "#07080d",
     backgroundColor: "#07080d",
     iconUrl: "/app-icon-512.png",
@@ -502,14 +502,19 @@ export function validateAndSanitizeApkInput(
       ? "webview"
       : input?.engine === "twa_customtabs"
         ? "twa_customtabs"
-        : existing.engine || "twa_customtabs";
+        : existing.engine || "webview";
   const display: ApkDisplayMode =
     input?.display === "fullscreen"
       ? "fullscreen"
       : input?.display === "standalone"
         ? "standalone"
         : existing.display || "standalone";
-  const orientation: ApkOrientationMode = input?.orientation === "default" ? "default" : "portrait";
+  const orientation: ApkOrientationMode =
+    input?.orientation === "portrait"
+      ? "portrait"
+      : input?.orientation === "default"
+        ? "default"
+        : existing.orientation || "default";
 
   const iconUrl = String(input?.iconUrl ?? existing.iconUrl).trim() || "/app-icon-512.png";
   const maskableIconUrl = String(input?.maskableIconUrl ?? existing.maskableIconUrl).trim() || "/app-icon-maskable.png";
@@ -585,11 +590,11 @@ export function buildConverterManifestJson(cfg: ApkConverterConfig) {
     description: cfg.description,
     start_url: "/?source=apk&app_mode=1",
     scope: "/",
-    display: cfg.display,
+    display: "standalone",
     prefer_related_applications: false,
     background_color: cfg.backgroundColor,
     theme_color: cfg.themeColor,
-    orientation: cfg.orientation,
+    orientation: "any",
     icons: [
       {
         src: "/pwa-192x192.png",
@@ -654,9 +659,108 @@ function getTargetBaseScope(cfg: ApkConverterConfig): { origin: string; startPat
   return { origin, startPath, manifestUrl };
 }
 
+const MAX_SAFE_APK_ICON_BYTES = 600 * 1024;
+
+export async function saveAndOptimizeApkIcon(
+  rawBuf: Buffer,
+  ext: string,
+  uploadsDir: string
+): Promise<{ url: string; sizeBytes: number; optimized: boolean }> {
+  const token = `${Date.now()}_${crypto.randomBytes(3).toString("hex")}`;
+  const rawName = `raw_apk_icon_${token}.${ext}`;
+  const pngName = `apk_icon_${token}.png`;
+  const rawPath = path.resolve(uploadsDir, rawName);
+  const pngPath = path.resolve(uploadsDir, pngName);
+
+  if (!rawPath.startsWith(uploadsDir + path.sep) || !pngPath.startsWith(uploadsDir + path.sep)) {
+    throw new Error("Invalid icon upload path.");
+  }
+
+  fs.writeFileSync(rawPath, rawBuf);
+  try {
+    await execFile(
+      "convert",
+      [rawPath, "-auto-orient", "-resize", "512x512^", "-gravity", "center", "-extent", "512x512", "-strip", pngPath],
+      { timeout: 15000 }
+    );
+    if (fs.existsSync(pngPath)) {
+      let finalSize = fs.statSync(pngPath).size;
+      if (finalSize > MAX_SAFE_APK_ICON_BYTES) {
+        const compressedPath = path.resolve(uploadsDir, `apk_icon_opt_${token}.png`);
+        await execFile(
+          "convert",
+          [pngPath, "-define", "png:compression-level=9", "-colors", "256", "-strip", compressedPath],
+          { timeout: 15000 }
+        ).catch(() => {});
+        if (fs.existsSync(compressedPath) && fs.statSync(compressedPath).size > 0) {
+          fs.renameSync(compressedPath, pngPath);
+          finalSize = fs.statSync(pngPath).size;
+        }
+      }
+      if (finalSize > 0) {
+        try {
+          fs.unlinkSync(rawPath);
+        } catch {
+          // ignore temp cleanup failure
+        }
+        return { url: `/uploads/${pngName}`, sizeBytes: finalSize, optimized: true };
+      }
+    }
+  } catch {
+    // Fallback to raw image if ImageMagick convert is unavailable
+  }
+
+  const fallbackName = `apk_icon_${token}.${ext}`;
+  const fallbackPath = path.resolve(uploadsDir, fallbackName);
+  fs.renameSync(rawPath, fallbackPath);
+  return { url: `/uploads/${fallbackName}`, sizeBytes: rawBuf.length, optimized: false };
+}
+
+async function ensureSafeLocalIconFile(relUrl: string): Promise<boolean> {
+  if (!relUrl.startsWith("/uploads/")) return false;
+  const relClean = relUrl.replace(/^\/+/, "");
+  const uploadsRoot = path.resolve(process.cwd(), "public", "uploads");
+  const diskPath = path.resolve(process.cwd(), "public", relClean);
+  if (!diskPath.startsWith(uploadsRoot + path.sep) || !fs.existsSync(diskPath)) {
+    return false;
+  }
+  const tmpOptPath = `${diskPath}.tmp512.png`;
+  try {
+    await execFile(
+      "convert",
+      [diskPath, "-auto-orient", "-resize", "512x512^", "-gravity", "center", "-extent", "512x512", "-strip", tmpOptPath],
+      { timeout: 15000 }
+    );
+    if (fs.existsSync(tmpOptPath) && fs.statSync(tmpOptPath).size > 0) {
+      if (fs.statSync(tmpOptPath).size > MAX_SAFE_APK_ICON_BYTES) {
+        await execFile(
+          "convert",
+          [tmpOptPath, "-define", "png:compression-level=9", "-colors", "256", "-strip", tmpOptPath],
+          { timeout: 15000 }
+        ).catch(() => {});
+      }
+      if (fs.statSync(tmpOptPath).size <= MAX_SAFE_APK_ICON_BYTES) {
+        fs.renameSync(tmpOptPath, diskPath);
+        return true;
+      }
+    }
+  } catch {
+    // ignore convert failure
+  }
+  try {
+    if (fs.existsSync(tmpOptPath)) fs.unlinkSync(tmpOptPath);
+  } catch {
+    // ignore cleanup
+  }
+  return false;
+}
+
 async function preflightTargetWebUrl(
   cfg: ApkConverterConfig
-): Promise<{ ok: true; iconUrl: string; maskableIconUrl: string; manifestUrl: string; startPath: string; origin: string } | { ok: false; error: string }> {
+): Promise<
+  | { ok: true; iconUrl: string; maskableIconUrl: string; manifestUrl: string; startPath: string; origin: string; iconNote?: string }
+  | { ok: false; error: string }
+> {
   const urlCheck = await validatePublicHttpsUrl(cfg.appUrl);
   if ("error" in urlCheck) {
     return { ok: false, error: urlCheck.error };
@@ -666,8 +770,10 @@ async function preflightTargetWebUrl(
   const iconBase = manifestUrl.endsWith("/manifest.json")
     ? manifestUrl.slice(0, -"manifest.json".length)
     : `${origin}/`;
-  const resolvedIconUrl = resolveRemoteAssetUrl(iconBase, cfg.iconUrl);
-  const resolvedMaskableUrl = resolveRemoteAssetUrl(iconBase, cfg.maskableIconUrl);
+  let resolvedIconUrl = resolveRemoteAssetUrl(iconBase, cfg.iconUrl);
+  let resolvedMaskableUrl = resolveRemoteAssetUrl(iconBase, cfg.maskableIconUrl);
+  const fallbackIconUrl = `${origin}/app-icon-512.png`;
+  let iconNote: string | undefined;
 
   const iconCheck = await validatePublicHttpsUrl(resolvedIconUrl);
   if ("error" in iconCheck) {
@@ -720,6 +826,38 @@ async function preflightTargetWebUrl(
         error: `App icon at ${resolvedIconUrl} returned HTTP ${iRes.status} (${iconCt || "non-image"}).`,
       };
     }
+
+    const iconBytes = Buffer.isBuffer(iRes.data) ? iRes.data.byteLength : Buffer.byteLength(iRes.data || "");
+    if (iconBytes > MAX_SAFE_APK_ICON_BYTES) {
+      const optimizedLocally = await ensureSafeLocalIconFile(cfg.iconUrl);
+      if (optimizedLocally) {
+        iconNote = `Normalized oversized launcher icon (${(iconBytes / (1024 * 1024)).toFixed(2)} MB) to 512x512 PNG for crash-free splash.`;
+      } else {
+        resolvedIconUrl = fallbackIconUrl;
+        resolvedMaskableUrl = fallbackIconUrl;
+        iconNote = `Oversized icon (${(iconBytes / (1024 * 1024)).toFixed(2)} MB) replaced with crash-safe 512x512 PNG to prevent Android splash OOM.`;
+      }
+    }
+
+    if (resolvedMaskableUrl !== resolvedIconUrl) {
+      const maskRes = await axios
+        .get(resolvedMaskableUrl, {
+          timeout: 4000,
+          maxRedirects: 2,
+          responseType: "arraybuffer",
+          validateStatus: () => true,
+        })
+        .catch(() => null);
+      const maskBytes = maskRes?.data
+        ? Buffer.isBuffer(maskRes.data)
+          ? maskRes.data.byteLength
+          : Buffer.byteLength(maskRes.data || "")
+        : 0;
+      const maskCt = String(maskRes?.headers?.["content-type"] || "").toLowerCase();
+      if (!maskRes || maskRes.status !== 200 || !maskCt.includes("image/") || maskBytes > MAX_SAFE_APK_ICON_BYTES) {
+        resolvedMaskableUrl = resolvedIconUrl;
+      }
+    }
   } catch (err: any) {
     return {
       ok: false,
@@ -734,6 +872,7 @@ async function preflightTargetWebUrl(
     manifestUrl,
     startPath,
     origin,
+    iconNote,
   };
 }
 
@@ -811,18 +950,18 @@ export async function startApkConversionJob(
   const normalizedVersion = versionSegments.slice(0, 4).join(".");
 
   const cloudPayload = {
-    additionalTrustedOrigins: [origin],
+    additionalTrustedOrigins: [],
     appVersion: normalizedVersion,
     appVersionCode: cfg.versionCode,
     backgroundColor: cfg.backgroundColor,
-    display: cfg.display,
-    enableSiteSettingsShortcut: false,
-    enableNotifications: cfg.enableNotifications,
+    display: "standalone",
+    enableSiteSettingsShortcut: true,
+    enableNotifications: false,
     includeSourceCode: false,
-    fallbackType: cfg.engine === "webview" ? "webview" : "customtabs",
+    fallbackType: "webview",
     features: {
       locationDelegation: {
-        enabled: cfg.enableLocation,
+        enabled: false,
       },
       playBilling: {
         enabled: false,
@@ -837,7 +976,7 @@ export async function startApkConversionJob(
     navigationColorDark: cfg.themeColor,
     navigationDividerColor: cfg.themeColor,
     navigationDividerColorDark: cfg.themeColor,
-    orientation: cfg.orientation,
+    orientation: "default",
     packageId: cfg.packageId,
     pwaUrl: `${origin}${startPath}`,
     shortcuts: [],
@@ -878,16 +1017,21 @@ export async function startApkConversionJob(
       cfg.enableLocation && "Location",
     ].filter(Boolean) as string[];
 
+    const initialLogs = [
+      `Target verified (${cfg.sourceType === "uploaded_zip" ? "Uploaded Project ZIP" : "Live URL"}): ${origin}${startPath.split("?")[0]}`,
+      `Packaging ${cfg.packageId} v${cfg.versionName} (Crash-Safe WebView Fallback + Standalone Mode)`,
+      `Direct App Permissions: ${enabledPerms.length > 0 ? enabledPerms.join(", ") : "Standard Internet"}`,
+    ];
+    if (preflight.iconNote) {
+      initialLogs.push(preflight.iconNote);
+    }
+
     const job: ApkConvertJobState = {
       buildId,
       cloudJobId,
       status: "enqueued",
       progress: 18,
-      logs: [
-        `Target verified (${cfg.sourceType === "uploaded_zip" ? "Uploaded Project ZIP" : "Live URL"}): ${origin}${startPath.split("?")[0]}`,
-        `Packaging ${cfg.packageId} v${cfg.versionName} (${cfg.engine === "webview" ? "Crash-Guard WebView" : "Chrome TWA Engine"})`,
-        `Direct App Permissions: ${enabledPerms.length > 0 ? enabledPerms.join(", ") : "Standard Internet"}`,
-      ],
+      logs: initialLogs,
       startedAt: Date.now(),
       configSnapshot: cfg,
     };
@@ -1069,7 +1213,7 @@ async function refreshCloudJobFromRemote(buildId: string): Promise<void> {
   try {
     const statusRes = await axios.get(`${CLOUDAPK_BASE}/getPackageJob?id=${encodeURIComponent(job.cloudJobId)}`, {
       headers: { Authorization: `Bearer ${accessToken}` },
-      timeout: 8000,
+      timeout: 15000,
     });
 
     const data = statusRes.data || {};
@@ -1104,7 +1248,7 @@ async function refreshCloudJobFromRemote(buildId: string): Promise<void> {
       cloudAccessTokens.delete(`${buildId}:ksMeta`);
     }
   } catch (err: any) {
-    if (Date.now() - job.startedAt > 4 * 60 * 1000) {
+    if (Date.now() - job.startedAt > 6 * 60 * 1000) {
       job.status = "failed";
       job.error = err?.message || "Conversion timed out.";
       stopBackgroundPoll(buildId);
@@ -1874,11 +2018,11 @@ export function buildHostedZipManifestJson(zipId: string, cfg: ApkConverterConfi
     description: cfg.description,
     start_url: `${prefix}/?source=apk&app_mode=1`,
     scope: `${prefix}/`,
-    display: cfg.display,
+    display: "standalone",
     prefer_related_applications: false,
     background_color: cfg.backgroundColor,
     theme_color: cfg.themeColor,
-    orientation: cfg.orientation,
+    orientation: "any",
     icons: [
       {
         src: `${prefix}/app-icon-512.png`,

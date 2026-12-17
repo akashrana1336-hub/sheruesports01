@@ -51,6 +51,7 @@ import {
   getHostedZipWebDir,
   buildHostedZipManifestJson,
   invalidateVerifiedAdminCache,
+  saveAndOptimizeApkIcon,
 } from "./lib/apkConverter.js";
 
 dotenv.config();
@@ -1374,6 +1375,28 @@ async function startServer() {
           );
         }
       }
+      if (app) {
+        try {
+          await getFirestore(app)
+            .collection("appSettings")
+            .doc("apk_converter_config")
+            .set(
+              {
+                packageId: saved.packageId,
+                appName: saved.appName,
+                shortName: saved.shortName,
+                iconUrl: saved.iconUrl,
+                themeColor: saved.themeColor,
+                backgroundColor: saved.backgroundColor,
+                sha256Fingerprint: saved.sha256Fingerprint || saved.lastBuild?.sha256Fingerprint || "",
+                updatedAt: FieldValue.serverTimestamp(),
+              },
+              { merge: true }
+            );
+        } catch {
+          // Non-fatal Firestore mirror
+        }
+      }
       return res.json({
         success: true,
         config: saved,
@@ -1412,13 +1435,13 @@ async function startServer() {
         });
       }
 
-      const fileName = `apk_icon_${Date.now()}_${crypto.randomBytes(3).toString("hex")}.${ext}`;
-      const targetPath = path.resolve(uploadsDir, fileName);
-      if (!targetPath.startsWith(uploadsDir + path.sep)) {
-        return res.status(400).json({ success: false, error: "Invalid upload path." });
-      }
-      fs.writeFileSync(targetPath, buf);
-      return res.json({ success: true, url: `/uploads/${fileName}` });
+      const savedIcon = await saveAndOptimizeApkIcon(buf, ext, uploadsDir);
+      return res.json({
+        success: true,
+        url: savedIcon.url,
+        sizeBytes: savedIcon.sizeBytes,
+        optimized: savedIcon.optimized,
+      });
     } catch (err: any) {
       return res.status(500).json({ success: false, error: err?.message || "Failed to save icon." });
     }
@@ -1606,6 +1629,24 @@ async function startServer() {
       const job = await pollApkConvertJob(buildId);
       if (!job) {
         return res.status(404).json({ success: false, error: "Conversion session not found or expired." });
+      }
+
+      if (job.status === "completed" && job.result?.sha256Fingerprint && app) {
+        try {
+          await getFirestore(app)
+            .collection("appSettings")
+            .doc("apk_converter_config")
+            .set(
+              {
+                packageId: job.result.packageId,
+                sha256Fingerprint: job.result.sha256Fingerprint,
+                updatedAt: FieldValue.serverTimestamp(),
+              },
+              { merge: true }
+            );
+        } catch {
+          // Non-fatal Firestore mirror
+        }
       }
 
       return res.json({

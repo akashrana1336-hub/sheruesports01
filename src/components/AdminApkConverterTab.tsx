@@ -110,9 +110,9 @@ const DEFAULT_CONFIG: ApkConverterConfig = {
   sourceType: 'url',
   uploadedZip: null,
   appUrl: SHARED_LIVE_FALLBACK_URL,
-  engine: 'twa_customtabs',
+  engine: 'webview',
   display: 'standalone',
-  orientation: 'portrait',
+  orientation: 'default',
   themeColor: '#07080d',
   backgroundColor: '#07080d',
   iconUrl: '/app-icon-512.png',
@@ -242,6 +242,12 @@ export default function AdminApkConverterTab() {
           sourceType: cfg.sourceType,
           appUrl: cfg.appUrl,
           engine: cfg.engine,
+          display: cfg.display,
+          orientation: cfg.orientation,
+          themeColor: cfg.themeColor,
+          backgroundColor: cfg.backgroundColor,
+          iconUrl: cfg.iconUrl,
+          sha256Fingerprint: cfg.sha256Fingerprint || cfg.lastBuild?.sha256Fingerprint || '',
           enableNotifications: cfg.enableNotifications,
           enableSound: cfg.enableSound,
           enableMicrophone: cfg.enableMicrophone,
@@ -636,12 +642,14 @@ export default function AdminApkConverterTab() {
             setProgress(100);
             setConverting(false);
             setBuildStatusLabel('APK ready');
-            setConfig((prev) => ({
-              ...prev,
-              sha256Fingerprint: statusData.result.sha256Fingerprint || prev.sha256Fingerprint,
+            const updatedCfg: ApkConverterConfig = {
+              ...config,
+              sha256Fingerprint: statusData.result.sha256Fingerprint || config.sha256Fingerprint,
               lastBuild: statusData.result,
-            }));
-            setSuccessMsg('APK converted cleanly and ready for direct download.');
+            };
+            setConfig(updatedCfg);
+            void syncPermissionsToFirestore(updatedCfg);
+            setSuccessMsg('APK converted cleanly and ready for direct download. Uninstall any older APK before installing this build.');
             void loadConfig();
           } else if (statusData.status === 'failed') {
             clearTimers();
@@ -1207,29 +1215,11 @@ export default function AdminApkConverterTab() {
             Conversion Engine & Signing
           </h4>
           <p className="text-xs text-neutral-400 mt-1">
-            Chrome TWA prevents Android WebView crashes and keeps Google Sign-In working smoothly.
+            All converted APKs enforce Crash-Safe WebView Fallback, standalone launch mode, auto-sized 512x512 icons, and safe direct permissions so they never close back on open.
           </p>
         </div>
 
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-          <button
-            type="button"
-            onClick={() => setConfig((prev) => ({ ...prev, engine: 'twa_customtabs' }))}
-            className={`p-3.5 rounded-2xl border text-left transition-all ${
-              config.engine === 'twa_customtabs'
-                ? 'bg-purple-600/15 border-purple-500 text-white'
-                : 'bg-black border-neutral-800 text-neutral-400 hover:border-neutral-700'
-            }`}
-          >
-            <div className="flex items-center justify-between gap-2">
-              <span className="text-xs font-bold">Crash-Free Chrome TWA</span>
-              {config.engine === 'twa_customtabs' && <Check size={14} className="text-purple-400" />}
-            </div>
-            <p className="text-[11px] text-neutral-400 mt-1">
-              Recommended. Fullscreen app shell powered by Chrome Custom Tabs.
-            </p>
-          </button>
-
           <button
             type="button"
             onClick={() => setConfig((prev) => ({ ...prev, engine: 'webview' }))}
@@ -1240,11 +1230,29 @@ export default function AdminApkConverterTab() {
             }`}
           >
             <div className="flex items-center justify-between gap-2">
-              <span className="text-xs font-bold">Embedded WebView</span>
+              <span className="text-xs font-bold">Crash-Safe WebView Fallback</span>
               {config.engine === 'webview' && <Check size={14} className="text-purple-400" />}
             </div>
             <p className="text-[11px] text-neutral-400 mt-1">
-              Includes crash-guard renderer recovery & native AndroidBridge.
+              Recommended. Prevents instant-exit on sideloaded phones while keeping TWA & Google Sign-In working.
+            </p>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setConfig((prev) => ({ ...prev, engine: 'twa_customtabs' }))}
+            className={`p-3.5 rounded-2xl border text-left transition-all ${
+              config.engine === 'twa_customtabs'
+                ? 'bg-purple-600/15 border-purple-500 text-white'
+                : 'bg-black border-neutral-800 text-neutral-400 hover:border-neutral-700'
+            }`}
+          >
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-xs font-bold">Hybrid TWA + WebView</span>
+              {config.engine === 'twa_customtabs' && <Check size={14} className="text-purple-400" />}
+            </div>
+            <p className="text-[11px] text-neutral-400 mt-1">
+              Uses Chrome Trusted Web Activity with automatic WebView fallback & assetlinks protection.
             </p>
           </button>
         </div>
