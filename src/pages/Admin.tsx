@@ -29,7 +29,7 @@ import {
 import SafeImage from '../components/SafeImage';
 import { uploadOriginalImage } from '../utils/imageCompressor';
 import AdminNotificationsTab from '../components/AdminNotificationsTab';
-import AdminWebAppBuilderTab from '../components/AdminWebAppBuilderTab';
+import AdminApkConverterTab from '../components/AdminApkConverterTab';
 import AdminAuthShowcaseCard from '../components/AdminAuthShowcaseCard';
 import AdminCredentialsCard from '../components/AdminCredentialsCard';
 import AdminFirestoreRulesCard from '../components/AdminFirestoreRulesCard';
@@ -75,7 +75,7 @@ enum AdminTab {
   BANNERS = 'banners',
   PAYMENT = 'payment',
   IP_SECURITY = 'ip security',
-  WEBAPP_BUILDER = 'webapp builder'
+  APK_CONVERTER = 'apk convert'
 }
 
 // Built-in rule presets for various game modes and sections
@@ -6913,8 +6913,8 @@ export default function AdminPage({ onPageChange, staffProfile, isStaffRoute }: 
             <AdminStaffTab users={users} />
           )}
 
-          {activeTab === AdminTab.WEBAPP_BUILDER && isOwnerAdmin && (
-            <AdminWebAppBuilderTab />
+          {activeTab === AdminTab.APK_CONVERTER && isOwnerAdmin && (
+            <AdminApkConverterTab />
           )}
         </AdminSectionErrorBoundary>
       </div>

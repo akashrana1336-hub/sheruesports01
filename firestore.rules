@@ -451,9 +451,9 @@ service cloud.firestore {
       allow delete: if false;
     }
 
-    // App Settings: Public webapp_config & auth_showcase for /download, Boot Splash, and /login; signed-in read for others; Admin-only write
+    // App Settings: Public apk_converter_config & auth_showcase for Boot Splash, /login & Direct App Permissions; signed-in read for others; Admin-only write
     match /appSettings/{settingId} {
-      allow get: if isValidId(settingId) && (isSignedIn() || settingId == 'webapp_config' || settingId == 'auth_showcase');
+      allow get: if isValidId(settingId) && (isSignedIn() || settingId == 'apk_converter_config' || settingId == 'webapp_config' || settingId == 'auth_showcase');
       allow list: if isSignedIn();
       allow write: if isAdmin() && isValidId(settingId);
     }

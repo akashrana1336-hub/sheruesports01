@@ -246,7 +246,7 @@ export default function ReferralPage({ user, onPageChange }: ReferralPageProps) 
                   {referralLink}
                 </span>
                 <span className="text-[9px] text-purple-200/80 block">
-                  Opens official App Download website with latest APK &amp; auto-applied bonus
+                  Opens signup directly with your invite bonus auto-applied
                 </span>
               </div>
             </div>

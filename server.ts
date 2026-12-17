@@ -33,18 +33,23 @@ import {
 import { handleIpGuardRequest } from "./api/lib/ip-guard-core.js";
 import { interpretZapUpiResponse } from "./api/zapupi/lib/zapupi-status.js";
 import {
-  loadWebAppConfig,
-  saveWebAppConfig,
-  hasSavedKeystore,
-  resolveBuildArtifactPath,
+  loadApkConverterConfig,
+  saveApkConverterConfig,
+  hasSavedApkKeystore,
+  resolveConvertedArtifactPath,
   validatePublicHttpsUrl,
   verifyCallerAdmin,
-  validateAndSanitizeWebAppInput,
-  buildDynamicManifestJson,
-  buildDynamicAssetLinksJson,
-  startCloudApkBuild,
-  pollApkBuildJob,
-} from "./lib/webappBuilder.js";
+  validateAndSanitizeApkInput,
+  buildConverterManifestJson,
+  buildConverterAssetLinksJson,
+  startApkConversionJob,
+  pollApkConvertJob,
+  buildNativeAndroidWebViewZip,
+  processUploadedProjectZip,
+  clearUploadedProjectZip,
+  getHostedZipWebDir,
+  buildHostedZipManifestJson,
+} from "./lib/apkConverter.js";
 
 dotenv.config();
 
@@ -213,19 +218,26 @@ async function startServer() {
   serverApp.use("/uploads", express.static(uploadsDir));
   serverApp.use("/public/uploads", express.static(uploadsDir));
 
+  function getRequestOrigin(req: express.Request): string {
+    const proto = String(req.headers["x-forwarded-proto"] || req.protocol || "https").split(",")[0].trim();
+    const host = String(req.headers["x-forwarded-host"] || req.headers.host || "").split(",")[0].trim();
+    if (!host) return "";
+    return `${proto === "http" ? "http" : "https"}://${host}`;
+  }
+
   // Dynamic PWA Manifest & Android Digital Asset Links (mounted BEFORE Vite/static middleware)
-  serverApp.get("/manifest.json", (_req, res) => {
-    const cfg = loadWebAppConfig();
+  serverApp.get("/manifest.json", (req, res) => {
+    const cfg = loadApkConverterConfig(getRequestOrigin(req));
     res.setHeader("Content-Type", "application/manifest+json; charset=utf-8");
     res.setHeader("Cache-Control", "no-cache, max-age=0");
-    return res.status(200).json(buildDynamicManifestJson(cfg));
+    return res.status(200).json(buildConverterManifestJson(cfg));
   });
 
-  serverApp.get("/.well-known/assetlinks.json", async (_req, res) => {
-    const cfg = loadWebAppConfig();
+  serverApp.get("/.well-known/assetlinks.json", async (req, res) => {
+    const cfg = loadApkConverterConfig(getRequestOrigin(req));
     if (!cfg.sha256Fingerprint && !cfg.lastBuild?.sha256Fingerprint) {
       try {
-        const snap = await getDoc(doc(frontendFirestore, "appSettings", "webapp_config"));
+        const snap = await getDoc(doc(frontendFirestore, "appSettings", "apk_converter_config"));
         if (snap.exists()) {
           const remote = snap.data() as any;
           if (remote?.packageId) cfg.packageId = String(remote.packageId);
@@ -237,7 +249,55 @@ async function startServer() {
     }
     res.setHeader("Content-Type", "application/json; charset=utf-8");
     res.setHeader("Cache-Control", "no-cache, max-age=0");
-    return res.status(200).json(buildDynamicAssetLinksJson(cfg));
+    return res.status(200).json(buildConverterAssetLinksJson(cfg));
+  });
+
+  // Live Hosting & PWA Manifest for Uploaded Project ZIPs
+  serverApp.get("/hosted-apps/:zipId/manifest.json", (req, res) => {
+    const zipId = String(req.params.zipId || "");
+    const webDir = getHostedZipWebDir(zipId);
+    if (!webDir || !fs.existsSync(webDir)) {
+      return res.status(404).json({ error: "Hosted app archive not found." });
+    }
+    const cfg = loadApkConverterConfig(getRequestOrigin(req));
+    res.setHeader("Content-Type", "application/manifest+json; charset=utf-8");
+    res.setHeader("Cache-Control", "no-cache, max-age=0");
+    return res.status(200).json(buildHostedZipManifestJson(zipId, cfg));
+  });
+
+  serverApp.use("/hosted-apps/:zipId", (req, res, next) => {
+    const zipId = String(req.params.zipId || "");
+    const webDir = getHostedZipWebDir(zipId);
+    if (!webDir || !fs.existsSync(webDir)) {
+      return res.status(404).send("Uploaded project ZIP is no longer available.");
+    }
+
+    const reqRel = decodeURIComponent(req.path || "/").replace(/^\/+/, "");
+    const candidate = reqRel ? path.resolve(webDir, reqRel) : path.join(webDir, "index.html");
+    if (!candidate.startsWith(webDir + path.sep) && candidate !== path.join(webDir, "index.html")) {
+      return res.status(403).send("Invalid path.");
+    }
+
+    if (fs.existsSync(candidate) && fs.statSync(candidate).isFile()) {
+      return res.sendFile(candidate);
+    }
+
+    if (reqRel === "app-icon-512.png") {
+      const fallbackIcon = path.resolve(process.cwd(), "public", "app-icon-512.png");
+      if (fs.existsSync(fallbackIcon)) {
+        return res.sendFile(fallbackIcon);
+      }
+    }
+
+    if (path.extname(reqRel)) {
+      return res.status(404).send("Asset not found.");
+    }
+
+    const indexPath = path.join(webDir, "index.html");
+    if (fs.existsSync(indexPath)) {
+      return res.sendFile(indexPath);
+    }
+    return next();
   });
   
   // Middleware to capture raw body for webhook verification and support large uncompressed image uploads
@@ -1058,104 +1118,21 @@ async function startServer() {
   });
 
   // ============================================================================
-  // Admin Zero-GitHub WebApp & Android APK Builder Endpoints
+  // Direct App Permissions Public Config Endpoint
   // ============================================================================
-  serverApp.get("/api/webapp/latest", async (_req, res) => {
-    const cfg = loadWebAppConfig();
-    const last = cfg.lastBuild;
-    const localPermissions = {
-      enableNotifications: cfg.enableNotifications,
-      enableSound: cfg.enableSound,
-      enableMicrophone: cfg.enableMicrophone,
-      enableCamera: cfg.enableCamera,
-      enableStorage: cfg.enableStorage,
-      enableLocation: cfg.enableLocation,
-      promptPermissionsOnLaunch: cfg.promptPermissionsOnLaunch,
-    };
-    if (cfg.publishToUsers && last?.apkFileName) {
-      const safePath = resolveBuildArtifactPath(last.apkFileName);
-      if (safePath && fs.existsSync(safePath)) {
-        return res.json({
-          hasApk: true,
-          apkDownloadUrl: `/api/webapp/download/${encodeURIComponent(last.apkFileName)}`,
-          hostedApkUrl: cfg.hostedApkUrl || null,
-          apkFileName: last.apkFileName,
-          appName: cfg.appName,
-          versionName: last.appVersion,
-          versionCode: last.versionCode,
-          apkSizeBytes: last.apkSizeBytes,
-          builtAt: last.builtAt,
-          engine: last.engine,
-          packageId: cfg.packageId,
-          permissions: localPermissions,
-        });
-      }
-    }
-
-    if (cfg.publishToUsers && cfg.hostedApkUrl) {
-      return res.json({
-        hasApk: true,
-        apkDownloadUrl: cfg.hostedApkUrl,
-        apkFileName: `${cfg.shortName.toLowerCase().replace(/[^a-z0-9]+/g, "-") || "sheruesports"}-v${cfg.versionName}.apk`,
-        appName: cfg.appName,
-        versionName: cfg.versionName,
-        versionCode: cfg.versionCode,
-        apkSizeBytes: 0,
-        builtAt: cfg.updatedAt,
-        engine: cfg.engine,
-        packageId: cfg.packageId,
-        permissions: localPermissions,
-      });
-    }
-
-    try {
-      const snap = await getDoc(doc(frontendFirestore, "appSettings", "webapp_config"));
-      if (snap.exists()) {
-        const remote = snap.data() as any;
-        const canPublish = remote?.publishToUsers !== false;
-        const remoteHosted = typeof remote?.hostedApkUrl === "string" ? remote.hostedApkUrl.trim() : "";
-        const remotePermissions = {
-          enableNotifications: remote?.enableNotifications !== false,
-          enableSound: remote?.enableSound !== false,
-          enableMicrophone: remote?.enableMicrophone !== false,
-          enableCamera: remote?.enableCamera === true,
-          enableStorage: remote?.enableStorage !== false,
-          enableLocation: remote?.enableLocation === true,
-          promptPermissionsOnLaunch: remote?.promptPermissionsOnLaunch !== false,
-        };
-        if (canPublish && remoteHosted && remoteHosted.startsWith("https://")) {
-          return res.json({
-            hasApk: true,
-            apkDownloadUrl: remoteHosted,
-            apkFileName: remote?.lastBuild?.apkFileName || `${(remote?.shortName || cfg.shortName).toLowerCase()}-v${remote?.versionName || cfg.versionName}.apk`,
-            appName: remote?.appName || cfg.appName,
-            versionName: remote?.lastBuild?.appVersion || remote?.versionName || cfg.versionName,
-            versionCode: Number(remote?.lastBuild?.versionCode || remote?.versionCode || cfg.versionCode),
-            apkSizeBytes: Number(remote?.lastBuild?.apkSizeBytes || 0),
-            builtAt: Number(remote?.lastBuild?.builtAt || remote?.updatedAt || Date.now()),
-            engine: remote?.engine || cfg.engine,
-            packageId: remote?.packageId || cfg.packageId,
-            permissions: remotePermissions,
-          });
-        }
-        return res.json({
-          hasApk: false,
-          appName: remote?.appName || cfg.appName,
-          versionName: remote?.versionName || cfg.versionName,
-          packageId: remote?.packageId || cfg.packageId,
-          permissions: remotePermissions,
-        });
-      }
-    } catch {
-      // Ignore fallback read errors
-    }
-
+  serverApp.get("/api/apk-converter/permissions", async (req, res) => {
+    const cfg = loadApkConverterConfig(getRequestOrigin(req));
     return res.json({
-      hasApk: false,
-      appName: cfg.appName,
-      versionName: cfg.versionName,
-      packageId: cfg.packageId,
-      permissions: localPermissions,
+      success: true,
+      permissions: {
+        enableNotifications: cfg.enableNotifications,
+        enableSound: cfg.enableSound,
+        enableMicrophone: cfg.enableMicrophone,
+        enableCamera: cfg.enableCamera,
+        enableStorage: cfg.enableStorage,
+        enableLocation: cfg.enableLocation,
+        promptPermissionsOnLaunch: cfg.promptPermissionsOnLaunch,
+      },
     });
   });
 
@@ -1336,7 +1313,10 @@ async function startServer() {
     }
   });
 
-  serverApp.get("/api/webapp/config", async (req, res) => {
+  // ============================================================================
+  // Brand-New Admin APK Converter Endpoints
+  // ============================================================================
+  serverApp.get("/api/apk-converter/config", async (req, res) => {
     const adminCaller = await verifyCallerAdmin(
       req.headers.authorization,
       app,
@@ -1345,15 +1325,15 @@ async function startServer() {
     if (!adminCaller) {
       return res.status(401).json({ success: false, error: "Admin authentication required." });
     }
-    const config = loadWebAppConfig();
+    const config = loadApkConverterConfig(getRequestOrigin(req));
     return res.json({
       success: true,
       config,
-      hasSavedKeystore: hasSavedKeystore(),
+      hasSavedKeystore: hasSavedApkKeystore(),
     });
   });
 
-  serverApp.post("/api/webapp/config", async (req, res) => {
+  serverApp.post("/api/apk-converter/config", async (req, res) => {
     const adminCaller = await verifyCallerAdmin(
       req.headers.authorization,
       app,
@@ -1363,8 +1343,8 @@ async function startServer() {
       return res.status(401).json({ success: false, error: "Admin authentication required." });
     }
 
-    const existing = loadWebAppConfig();
-    const validated = validateAndSanitizeWebAppInput(req.body, existing);
+    const existing = loadApkConverterConfig(getRequestOrigin(req));
+    const validated = validateAndSanitizeApkInput(req.body, existing);
     if ("error" in validated) {
       return res.status(400).json({ success: false, error: validated.error });
     }
@@ -1374,15 +1354,15 @@ async function startServer() {
       return res.status(400).json({ success: false, error: urlCheck.error });
     }
 
-    const saved = saveWebAppConfig(validated.config);
+    const saved = saveApkConverterConfig(validated.config);
     return res.json({
       success: true,
       config: saved,
-      hasSavedKeystore: hasSavedKeystore(),
+      hasSavedKeystore: hasSavedApkKeystore(),
     });
   });
 
-  serverApp.post("/api/webapp/upload-icon", async (req, res) => {
+  serverApp.post("/api/apk-converter/upload-icon", async (req, res) => {
     const adminCaller = await verifyCallerAdmin(
       req.headers.authorization,
       app,
@@ -1410,7 +1390,7 @@ async function startServer() {
         });
       }
 
-      const fileName = `webapp_icon_${Date.now()}_${crypto.randomBytes(3).toString("hex")}.${ext}`;
+      const fileName = `apk_icon_${Date.now()}_${crypto.randomBytes(3).toString("hex")}.${ext}`;
       const targetPath = path.resolve(uploadsDir, fileName);
       if (!targetPath.startsWith(uploadsDir + path.sep)) {
         return res.status(400).json({ success: false, error: "Invalid upload path." });
@@ -1422,7 +1402,52 @@ async function startServer() {
     }
   });
 
-  serverApp.post("/api/webapp/build-apk", async (req, res) => {
+  serverApp.post(
+    "/api/apk-converter/upload-zip",
+    express.raw({
+      type: ["application/zip", "application/x-zip-compressed", "application/octet-stream"],
+      limit: "85mb",
+    }),
+    async (req, res) => {
+      const adminCaller = await verifyCallerAdmin(
+        req.headers.authorization,
+        app,
+        firebaseConfig.apiKey || ""
+      );
+      if (!adminCaller) {
+        return res.status(401).json({ success: false, error: "Admin authentication required." });
+      }
+
+      if (!Buffer.isBuffer(req.body)) {
+        return res.status(400).json({
+          success: false,
+          error: "Please upload a binary .zip project file.",
+        });
+      }
+
+      const rawName = String(req.headers["x-zip-filename"] || "project.zip");
+      let fileName = "project.zip";
+      try {
+        fileName = decodeURIComponent(rawName);
+      } catch {
+        fileName = rawName;
+      }
+
+      const processed = await processUploadedProjectZip(req.body, fileName, getRequestOrigin(req));
+      if ("error" in processed) {
+        return res.status(400).json({ success: false, error: processed.error });
+      }
+
+      return res.json({
+        success: true,
+        config: processed.config,
+        uploadInfo: processed.uploadInfo,
+        hasSavedKeystore: hasSavedApkKeystore(),
+      });
+    }
+  );
+
+  serverApp.delete("/api/apk-converter/uploaded-zip", async (req, res) => {
     const adminCaller = await verifyCallerAdmin(
       req.headers.authorization,
       app,
@@ -1432,8 +1457,26 @@ async function startServer() {
       return res.status(401).json({ success: false, error: "Admin authentication required." });
     }
 
-    const existing = loadWebAppConfig();
-    const validated = validateAndSanitizeWebAppInput(req.body, existing);
+    const config = clearUploadedProjectZip(getRequestOrigin(req));
+    return res.json({
+      success: true,
+      config,
+      hasSavedKeystore: hasSavedApkKeystore(),
+    });
+  });
+
+  serverApp.post("/api/apk-converter/convert", async (req, res) => {
+    const adminCaller = await verifyCallerAdmin(
+      req.headers.authorization,
+      app,
+      firebaseConfig.apiKey || ""
+    );
+    if (!adminCaller) {
+      return res.status(401).json({ success: false, error: "Admin authentication required." });
+    }
+
+    const existing = loadApkConverterConfig(getRequestOrigin(req));
+    const validated = validateAndSanitizeApkInput(req.body, existing);
     if ("error" in validated) {
       return res.status(400).json({ success: false, error: validated.error });
     }
@@ -1443,8 +1486,8 @@ async function startServer() {
       return res.status(400).json({ success: false, error: urlCheck.error });
     }
 
-    const savedCfg = saveWebAppConfig(validated.config);
-    const started = await startCloudApkBuild(savedCfg);
+    const savedCfg = saveApkConverterConfig(validated.config);
+    const started = await startApkConversionJob(savedCfg);
     if ("error" in started) {
       return res.status(400).json({ success: false, error: started.error });
     }
@@ -1458,7 +1501,7 @@ async function startServer() {
     });
   });
 
-  serverApp.get("/api/webapp/build-status/:buildId", async (req, res) => {
+  serverApp.get("/api/apk-converter/status/:buildId", async (req, res) => {
     const adminCaller = await verifyCallerAdmin(
       req.headers.authorization,
       app,
@@ -1473,9 +1516,9 @@ async function startServer() {
       return res.status(400).json({ success: false, error: "Invalid buildId." });
     }
 
-    const job = await pollApkBuildJob(buildId);
+    const job = await pollApkConvertJob(buildId);
     if (!job) {
-      return res.status(404).json({ success: false, error: "Build session not found or expired." });
+      return res.status(404).json({ success: false, error: "Conversion session not found or expired." });
     }
 
     return res.json({
@@ -1488,20 +1531,50 @@ async function startServer() {
       result: job.result
         ? {
             ...job.result,
-            apkDownloadUrl: `/api/webapp/download/${encodeURIComponent(job.result.apkFileName)}`,
+            apkDownloadUrl: `/api/apk-converter/download/${encodeURIComponent(job.result.apkFileName)}`,
             aabDownloadUrl: job.result.aabFileName
-              ? `/api/webapp/download/${encodeURIComponent(job.result.aabFileName)}`
+              ? `/api/apk-converter/download/${encodeURIComponent(job.result.aabFileName)}`
               : null,
           }
         : null,
     });
   });
 
-  serverApp.get("/api/webapp/download/:fileName", (req, res) => {
+  serverApp.post("/api/apk-converter/android-project", async (req, res) => {
+    const adminCaller = await verifyCallerAdmin(
+      req.headers.authorization,
+      app,
+      firebaseConfig.apiKey || ""
+    );
+    if (!adminCaller) {
+      return res.status(401).json({ success: false, error: "Admin authentication required." });
+    }
+
+    const existing = loadApkConverterConfig(getRequestOrigin(req));
+    const validated = validateAndSanitizeApkInput(req.body, existing);
+    if ("error" in validated) {
+      return res.status(400).json({ success: false, error: validated.error });
+    }
+
+    const urlCheck = await validatePublicHttpsUrl(validated.config.appUrl);
+    if ("error" in urlCheck) {
+      return res.status(400).json({ success: false, error: urlCheck.error });
+    }
+
+    const savedCfg = saveApkConverterConfig(validated.config);
+    const { fileName, buffer } = buildNativeAndroidWebViewZip(savedCfg);
+    res.setHeader("Content-Type", "application/zip");
+    res.setHeader("Content-Disposition", `attachment; filename="${fileName}"`);
+    res.setHeader("X-Content-Type-Options", "nosniff");
+    res.setHeader("Cache-Control", "no-store");
+    return res.status(200).send(buffer);
+  });
+
+  serverApp.get("/api/apk-converter/download/:fileName", (req, res) => {
     const fileName = String(req.params.fileName || "");
-    const safePath = resolveBuildArtifactPath(fileName);
+    const safePath = resolveConvertedArtifactPath(fileName);
     if (!safePath || !fs.existsSync(safePath)) {
-      return res.status(404).json({ success: false, error: "APK artifact not found." });
+      return res.status(404).json({ success: false, error: "Converted APK file not found." });
     }
     const cleanFileName = path.basename(safePath);
     const contentType = cleanFileName.endsWith(".apk")

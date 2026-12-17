@@ -50,6 +50,9 @@ export default defineConfig(({mode}) => {
         },
         workbox: {
           importScripts: ['/sw-notifications.js'],
+          skipWaiting: true,
+          clientsClaim: true,
+          cleanupOutdatedCaches: true,
           maximumFileSizeToCacheInBytes: 5 * 1024 * 1024,
           globPatterns: [
             'assets/*.{js,css}',
@@ -92,8 +95,7 @@ export default defineConfig(({mode}) => {
           ],
         },
         devOptions: {
-          enabled: true,
-          type: 'classic',
+          enabled: false,
         },
       }),
     ],

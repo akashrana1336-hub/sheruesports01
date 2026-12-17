@@ -179,7 +179,6 @@ const Leaderboard = lazyWithRetry(() => import('./pages/Leaderboard'));
 const MatchDetails = lazyWithRetry(() => import('./pages/MatchDetails'));
 const GiftCardPage = lazyWithRetry(() => import('./pages/GiftCard'));
 const RulesPage = lazyWithRetry(() => import('./pages/Rules'));
-const InviteLanding = lazyWithRetry(() => import('./pages/InviteLanding'));
 
 const DEFAULT_USER_DATA = {
   wallet: {
@@ -260,9 +259,35 @@ function readReferralCookie(): string {
 function ScrollToTop() {
   const { pathname } = useLocation();
   useEffect(() => {
-    window.scrollTo({ top: 0, behavior: 'smooth' });
+    try {
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    } catch {
+      window.scrollTo(0, 0);
+    }
   }, [pathname]);
   return null;
+}
+
+function InviteRedirect({ isLoggedIn }: { isLoggedIn: boolean }) {
+  const rawPath = typeof window !== 'undefined' ? window.location.pathname : '';
+  const match = rawPath.match(/^\/invite\/([^/]+)/i);
+  const rawCode = match?.[1] ? decodeURIComponent(match[1]).trim() : '';
+
+  useEffect(() => {
+    if (!rawCode) return;
+    safeStorageSet('sheru_esports_ref', rawCode);
+    try {
+      document.cookie = `sheru_ref=${encodeURIComponent(rawCode)}; max-age=604800; path=/; SameSite=Lax`;
+    } catch {
+      // ignore cookie write errors
+    }
+  }, [rawCode]);
+
+  if (isLoggedIn) {
+    return <Navigate to="/home" replace />;
+  }
+  const target = rawCode ? `/signup?ref=${encodeURIComponent(rawCode)}` : '/signup';
+  return <Navigate to={target} replace />;
 }
 
 interface ProtectedRouteProps {
@@ -895,9 +920,8 @@ export default function App() {
         setJoinedMatchIds([]);
         const currentPathname = window.location.pathname;
         const isPublicRoute =
-          ['/login', '/signup', '/download'].includes(currentPathname) ||
-          currentPathname.startsWith('/invite/') ||
-          currentPathname.startsWith('/download');
+          ['/login', '/signup'].includes(currentPathname) ||
+          currentPathname.startsWith('/invite/');
         if (!isPublicRoute) {
           navigate('/login');
         }
@@ -1184,15 +1208,12 @@ export default function App() {
     handleLogout,
   };
 
-  // Pages that display header/nav
-  const isLandingWebsite =
-    location.pathname.startsWith('/invite/') || location.pathname.startsWith('/download');
   const showChrome =
     isLoggedIn &&
     !isUserBlocked &&
     !isUnderMaintenance &&
     !['/login', '/signup'].includes(location.pathname) &&
-    !isLandingWebsite;
+    !location.pathname.startsWith('/invite/');
   const showHeader =
     showChrome &&
     ![
@@ -1246,7 +1267,7 @@ export default function App() {
           />
           <DevicePermissionsModal
             isLoggedIn={isLoggedIn && !isUserBlocked && !isUnderMaintenance}
-            isLandingWebsite={isLandingWebsite}
+            isLandingWebsite={false}
           />
         </>
       )}
@@ -1267,21 +1288,14 @@ export default function App() {
       )}
       {showHeader && !loading && <Header user={resolvedUser!} onPageChange={handlePageChange} />}
       
-      <main
-        className={
-          isLandingWebsite
-            ? 'w-full min-h-screen bg-background overflow-x-hidden'
-            : 'mx-auto max-w-lg min-h-screen bg-background overflow-x-hidden'
-        }
-      >
+      <main className="mx-auto max-w-lg min-h-screen bg-background overflow-x-hidden">
         <RouteErrorBoundary>
           <Suspense fallback={routeFallback}>
             <Routes location={location}>
             <Route path="/" element={<Navigate to="/home" replace />} />
             <Route path="/login" element={<Auth onLogin={handleLogin} externalError={authBlockedMessage} />} />
             <Route path="/signup" element={<Auth onLogin={handleLogin} externalError={authBlockedMessage} />} />
-            <Route path="/download" element={<InviteLanding isLoggedIn={isLoggedIn} />} />
-            <Route path="/invite/:refCode" element={<InviteLanding isLoggedIn={isLoggedIn} />} />
+            <Route path="/invite/:refCode" element={<InviteRedirect isLoggedIn={isLoggedIn} />} />
               
               <Route path="/home" element={
                 <ProtectedRoute {...guardProps}>

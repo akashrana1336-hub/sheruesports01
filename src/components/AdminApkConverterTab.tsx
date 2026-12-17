@@ -1,0 +1,1318 @@
+import React, { useEffect, useRef, useState } from 'react';
+import {
+  AlertCircle,
+  Bell,
+  Camera,
+  Check,
+  CheckCircle2,
+  Copy,
+  Download,
+  ExternalLink,
+  FileArchive,
+  FolderOpen,
+  Globe,
+  Key,
+  Layers,
+  Loader2,
+  MapPin,
+  Mic,
+  RefreshCw,
+  RotateCcw,
+  Save,
+  ShieldCheck,
+  Smartphone,
+  Sparkles,
+  Trash2,
+  Upload,
+  Volume2,
+} from 'lucide-react';
+import { doc, serverTimestamp, setDoc } from 'firebase/firestore';
+import { auth, db } from '../lib/firebase';
+import SafeImage from './SafeImage';
+
+type ApkEngineMode = 'twa_customtabs' | 'webview';
+type ApkDisplayMode = 'standalone' | 'fullscreen';
+type ApkOrientationMode = 'portrait' | 'default';
+type SigningMode = 'auto' | 'reuse' | 'unsigned';
+type ApkSourceType = 'url' | 'uploaded_zip';
+
+interface UploadedZipInfo {
+  zipId: string;
+  fileName: string;
+  projectKind: 'web_build' | 'web_source_unbuilt' | 'android_project';
+  fileCount: number;
+  totalBytes: number;
+  previewPath: string;
+  liveUrl: string;
+  detectedAppName?: string;
+  detectedPackageId?: string;
+  uploadedAt: number;
+}
+
+interface ApkBuildArtifactInfo {
+  buildId: string;
+  apkFileName: string;
+  aabFileName?: string;
+  apkSizeBytes: number;
+  builtAt: number;
+  appVersion: string;
+  versionCode: number;
+  packageId: string;
+  engine: ApkEngineMode;
+  sha256Fingerprint?: string;
+  appUrl: string;
+  apkDownloadUrl?: string;
+  aabDownloadUrl?: string | null;
+}
+
+interface ApkConverterConfig {
+  appName: string;
+  shortName: string;
+  description: string;
+  packageId: string;
+  versionName: string;
+  versionCode: number;
+  sourceType: ApkSourceType;
+  uploadedZip: UploadedZipInfo | null;
+  appUrl: string;
+  engine: ApkEngineMode;
+  display: ApkDisplayMode;
+  orientation: ApkOrientationMode;
+  themeColor: string;
+  backgroundColor: string;
+  iconUrl: string;
+  maskableIconUrl: string;
+  enableNotifications: boolean;
+  enableSound: boolean;
+  enableMicrophone: boolean;
+  enableCamera: boolean;
+  enableStorage: boolean;
+  enableLocation: boolean;
+  promptPermissionsOnLaunch: boolean;
+  splashFadeMs: number;
+  signingMode: SigningMode;
+  sha256Fingerprint: string;
+  updatedAt: number;
+  lastBuild: ApkBuildArtifactInfo | null;
+}
+
+const SHARED_LIVE_FALLBACK_URL =
+  'https://ais-pre-47fdilbywajjegjbge2vnl-147859268228.asia-northeast1.run.app';
+
+const DEFAULT_CONFIG: ApkConverterConfig = {
+  appName: 'Sheru Esports',
+  shortName: 'SheruEsports',
+  description:
+    'Official Sheru Esports tournament arena. Join daily BR, Clash Squad, and Lone Wolf custom rooms.',
+  packageId: 'com.sheruesports.app',
+  versionName: '1.0.0',
+  versionCode: 1,
+  sourceType: 'url',
+  uploadedZip: null,
+  appUrl: SHARED_LIVE_FALLBACK_URL,
+  engine: 'twa_customtabs',
+  display: 'standalone',
+  orientation: 'portrait',
+  themeColor: '#07080d',
+  backgroundColor: '#07080d',
+  iconUrl: '/app-icon-512.png',
+  maskableIconUrl: '/app-icon-maskable.png',
+  enableNotifications: true,
+  enableSound: true,
+  enableMicrophone: true,
+  enableCamera: false,
+  enableStorage: true,
+  enableLocation: false,
+  promptPermissionsOnLaunch: true,
+  splashFadeMs: 250,
+  signingMode: 'auto',
+  sha256Fingerprint: '',
+  updatedAt: Date.now(),
+  lastBuild: null,
+};
+
+function formatMb(bytes: number): string {
+  if (!bytes || bytes <= 0) return '0.00 MB';
+  return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+}
+
+function detectLiveHttpsOrigin(): string {
+  if (typeof window !== 'undefined') {
+    const origin = window.location.origin.replace(/\/+$/, '');
+    if (origin.startsWith('https://') && !origin.includes('localhost')) {
+      return origin;
+    }
+  }
+  return SHARED_LIVE_FALLBACK_URL;
+}
+
+export default function AdminApkConverterTab() {
+  const [config, setConfig] = useState<ApkConverterConfig>(DEFAULT_CONFIG);
+  const [hasSavedKeystore, setHasSavedKeystore] = useState(false);
+  const [loading, setLoading] = useState(true);
+  const [saving, setSaving] = useState(false);
+  const [uploadingIcon, setUploadingIcon] = useState(false);
+  const [uploadingZip, setUploadingZip] = useState(false);
+  const [zipUploadPct, setZipUploadPct] = useState(0);
+  const [removingZip, setRemovingZip] = useState(false);
+  const [converting, setConverting] = useState(false);
+  const [downloadingZip, setDownloadingZip] = useState(false);
+  const [progress, setProgress] = useState(0);
+  const [elapsedSec, setElapsedSec] = useState(0);
+  const [buildStatusLabel, setBuildStatusLabel] = useState<string>('');
+  const [logs, setLogs] = useState<string[]>([]);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [successMsg, setSuccessMsg] = useState<string | null>(null);
+  const [copiedSha, setCopiedSha] = useState(false);
+
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const zipInputRef = useRef<HTMLInputElement | null>(null);
+  const pollTimerRef = useRef<number | null>(null);
+  const elapsedTimerRef = useRef<number | null>(null);
+
+  const clearTimers = () => {
+    if (pollTimerRef.current !== null) {
+      window.clearInterval(pollTimerRef.current);
+      pollTimerRef.current = null;
+    }
+    if (elapsedTimerRef.current !== null) {
+      window.clearInterval(elapsedTimerRef.current);
+      elapsedTimerRef.current = null;
+    }
+  };
+
+  useEffect(() => {
+    return () => clearTimers();
+  }, []);
+
+  const getAuthToken = async (): Promise<string> => {
+    const currentUser = auth.currentUser;
+    if (!currentUser) {
+      throw new Error('Admin login session expired. Please sign in again.');
+    }
+    return currentUser.getIdToken();
+  };
+
+  const syncPermissionsToFirestore = async (cfg: ApkConverterConfig) => {
+    try {
+      await setDoc(
+        doc(db, 'appSettings', 'apk_converter_config'),
+        {
+          appName: cfg.appName,
+          shortName: cfg.shortName,
+          packageId: cfg.packageId,
+          versionName: cfg.versionName,
+          versionCode: cfg.versionCode,
+          sourceType: cfg.sourceType,
+          appUrl: cfg.appUrl,
+          engine: cfg.engine,
+          enableNotifications: cfg.enableNotifications,
+          enableSound: cfg.enableSound,
+          enableMicrophone: cfg.enableMicrophone,
+          enableCamera: cfg.enableCamera,
+          enableStorage: cfg.enableStorage,
+          enableLocation: cfg.enableLocation,
+          promptPermissionsOnLaunch: cfg.promptPermissionsOnLaunch,
+          updatedAt: serverTimestamp(),
+        },
+        { merge: true }
+      );
+    } catch (err) {
+      console.warn('[ApkConverter] Firestore permission sync skipped:', err);
+    }
+  };
+
+  const loadConfig = async () => {
+    setLoading(true);
+    setErrorMsg(null);
+    try {
+      const token = await getAuthToken();
+      const res = await fetch('/api/apk-converter/config', {
+        headers: {
+          Authorization: `Bearer ${token}`,
+        },
+      });
+      const data = await res.json();
+      if (!res.ok || !data?.success) {
+        throw new Error(data?.error || 'Failed to load APK converter settings.');
+      }
+      setConfig(data.config);
+      setHasSavedKeystore(Boolean(data.hasSavedKeystore));
+    } catch (err: any) {
+      setErrorMsg(err?.message || 'Unable to load APK converter settings.');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    void loadConfig();
+  }, []);
+
+  const handleSaveConfig = async (silent = false): Promise<ApkConverterConfig | null> => {
+    setSaving(true);
+    if (!silent) {
+      setErrorMsg(null);
+      setSuccessMsg(null);
+    }
+    try {
+      const token = await getAuthToken();
+      const res = await fetch('/api/apk-converter/config', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify(config),
+      });
+      const data = await res.json();
+      if (!res.ok || !data?.success) {
+        throw new Error(data?.error || 'Failed to save converter settings.');
+      }
+      setConfig(data.config);
+      setHasSavedKeystore(Boolean(data.hasSavedKeystore));
+      await syncPermissionsToFirestore(data.config);
+      if (!silent) {
+        setSuccessMsg('APK converter settings and direct permissions saved.');
+      }
+      return data.config as ApkConverterConfig;
+    } catch (err: any) {
+      setErrorMsg(err?.message || 'Could not save APK converter settings.');
+      return null;
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleIconUpload = async (event: React.ChangeEvent<HTMLInputElement>) => {
+    const file = event.target.files?.[0];
+    event.target.value = '';
+    if (!file) return;
+
+    if (!/^image\/(png|jpeg|jpg|webp)$/i.test(file.type)) {
+      setErrorMsg('Please select a PNG, JPG, or WEBP icon image.');
+      return;
+    }
+
+    setUploadingIcon(true);
+    setErrorMsg(null);
+    setSuccessMsg(null);
+
+    try {
+      const base64 = await new Promise<string>((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(String(reader.result || ''));
+        reader.onerror = () => reject(new Error('Failed to read selected image file.'));
+        reader.readAsDataURL(file);
+      });
+
+      const token = await getAuthToken();
+      const res = await fetch('/api/apk-converter/upload-icon', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({ imageBase64: base64 }),
+      });
+      const data = await res.json();
+      if (!res.ok || !data?.success || !data?.url) {
+        throw new Error(data?.error || 'Icon upload failed.');
+      }
+
+      setConfig((prev) => ({
+        ...prev,
+        iconUrl: data.url,
+        maskableIconUrl: data.url,
+      }));
+      setSuccessMsg('App icon uploaded. Save or convert to apply it to your APK.');
+    } catch (err: any) {
+      setErrorMsg(err?.message || 'Icon upload failed.');
+    } finally {
+      setUploadingIcon(false);
+    }
+  };
+
+  const handleProjectZipUpload = async (event: React.ChangeEvent<HTMLInputElement>) => {
+    const file = event.target.files?.[0];
+    event.target.value = '';
+    if (!file) return;
+
+    if (!file.name.toLowerCase().endsWith('.zip')) {
+      setErrorMsg('Please select a valid .zip project file.');
+      return;
+    }
+    if (file.size > 85 * 1024 * 1024) {
+      setErrorMsg('ZIP file size must be 85 MB or smaller.');
+      return;
+    }
+
+    setUploadingZip(true);
+    setZipUploadPct(5);
+    setErrorMsg(null);
+    setSuccessMsg(null);
+
+    try {
+      const token = await getAuthToken();
+      const data = await new Promise<any>((resolve, reject) => {
+        const xhr = new XMLHttpRequest();
+        xhr.open('POST', '/api/apk-converter/upload-zip', true);
+        xhr.setRequestHeader('Authorization', `Bearer ${token}`);
+        xhr.setRequestHeader('Content-Type', 'application/zip');
+        xhr.setRequestHeader('x-zip-filename', encodeURIComponent(file.name));
+
+        xhr.upload.onprogress = (ev) => {
+          if (ev.lengthComputable && ev.total > 0) {
+            setZipUploadPct(Math.min(95, Math.round((ev.loaded / ev.total) * 95)));
+          }
+        };
+
+        xhr.onload = () => {
+          try {
+            const parsed = JSON.parse(xhr.responseText || '{}');
+            if (xhr.status >= 200 && xhr.status < 300 && parsed?.success) {
+              resolve(parsed);
+            } else {
+              reject(new Error(parsed?.error || `Upload failed (HTTP ${xhr.status}).`));
+            }
+          } catch {
+            reject(new Error(`Upload failed (HTTP ${xhr.status}).`));
+          }
+        };
+        xhr.onerror = () => reject(new Error('Network error while uploading ZIP file.'));
+        xhr.send(file);
+      });
+
+      setZipUploadPct(100);
+      setConfig(data.config);
+      setHasSavedKeystore(Boolean(data.hasSavedKeystore));
+      await syncPermissionsToFirestore(data.config);
+      setSuccessMsg(
+        `Project ZIP "${data.uploadInfo?.fileName}" extracted and hosted live (${data.uploadInfo?.fileCount} files). Ready to convert to APK!`
+      );
+    } catch (err: any) {
+      setErrorMsg(err?.message || 'Failed to upload project ZIP.');
+    } finally {
+      setUploadingZip(false);
+    }
+  };
+
+  const handleRemoveUploadedZip = async () => {
+    setRemovingZip(true);
+    setErrorMsg(null);
+    setSuccessMsg(null);
+    try {
+      const token = await getAuthToken();
+      const res = await fetch('/api/apk-converter/uploaded-zip', {
+        method: 'DELETE',
+        headers: {
+          Authorization: `Bearer ${token}`,
+        },
+      });
+      const data = await res.json();
+      if (!res.ok || !data?.success) {
+        throw new Error(data?.error || 'Failed to remove uploaded ZIP.');
+      }
+      setConfig(data.config);
+      setSuccessMsg('Uploaded project ZIP cleared. Switched back to Live Website URL.');
+    } catch (err: any) {
+      setErrorMsg(err?.message || 'Could not remove uploaded ZIP.');
+    } finally {
+      setRemovingZip(false);
+    }
+  };
+
+  const handleStartConvert = async () => {
+    if (config.sourceType === 'uploaded_zip' && !config.uploadedZip) {
+      setErrorMsg('Please upload a project .zip file first before converting to APK.');
+      return;
+    }
+
+    clearTimers();
+    setConverting(true);
+    setProgress(10);
+    setElapsedSec(0);
+    setBuildStatusLabel('Verifying target & queueing fast build...');
+    setLogs(['Checking target URL, manifest.json, and direct Android permissions...']);
+    setErrorMsg(null);
+    setSuccessMsg(null);
+
+    const startedMs = Date.now();
+    elapsedTimerRef.current = window.setInterval(() => {
+      setElapsedSec(Math.round((Date.now() - startedMs) / 1000));
+    }, 1000);
+
+    try {
+      const token = await getAuthToken();
+      const res = await fetch('/api/apk-converter/convert', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify(config),
+      });
+      const data = await res.json();
+      if (!res.ok || !data?.success || !data?.buildId) {
+        throw new Error(data?.error || 'Failed to start APK conversion.');
+      }
+
+      await syncPermissionsToFirestore(config);
+
+      const buildId = String(data.buildId);
+      setProgress(Math.max(18, Number(data.progress || 18)));
+      setLogs(Array.isArray(data.logs) ? data.logs : ['Conversion job queued...']);
+      setBuildStatusLabel('Queued on APK compiler...');
+
+      const pollOnce = async () => {
+        try {
+          const freshToken = await getAuthToken();
+          const statusRes = await fetch(`/api/apk-converter/status/${encodeURIComponent(buildId)}`, {
+            headers: {
+              Authorization: `Bearer ${freshToken}`,
+            },
+          });
+          const statusData = await statusRes.json();
+          if (!statusRes.ok || !statusData?.success) {
+            throw new Error(statusData?.error || 'Failed to check conversion status.');
+          }
+
+          setProgress((prev) => Math.max(prev, Number(statusData.progress || 0)));
+          if (Array.isArray(statusData.logs)) {
+            setLogs(statusData.logs);
+          }
+
+          if (statusData.status === 'completed' && statusData.result) {
+            clearTimers();
+            setProgress(100);
+            setConverting(false);
+            setBuildStatusLabel('APK ready');
+            setConfig((prev) => ({
+              ...prev,
+              sha256Fingerprint: statusData.result.sha256Fingerprint || prev.sha256Fingerprint,
+              lastBuild: statusData.result,
+            }));
+            setSuccessMsg('APK converted cleanly and ready for direct download.');
+            void loadConfig();
+          } else if (statusData.status === 'failed') {
+            clearTimers();
+            setConverting(false);
+            setBuildStatusLabel('Conversion failed');
+            setErrorMsg(
+              statusData.error ||
+                'APK conversion failed. You can still export the crash-free Android Studio Project (.zip) below.'
+            );
+          } else if (statusData.status === 'processing') {
+            setBuildStatusLabel('Downloading & verifying APK signature...');
+          } else if (statusData.status === 'building') {
+            setBuildStatusLabel('Compiling Android package & manifest...');
+          } else {
+            setBuildStatusLabel('Queued on APK compiler...');
+          }
+        } catch (pollErr: any) {
+          clearTimers();
+          setConverting(false);
+          setBuildStatusLabel('Status check interrupted');
+          setErrorMsg(pollErr?.message || 'Lost connection while checking APK build progress.');
+        }
+      };
+
+      pollTimerRef.current = window.setInterval(() => {
+        void pollOnce();
+      }, 900);
+      window.setTimeout(() => {
+        void pollOnce();
+      }, 500);
+    } catch (err: any) {
+      clearTimers();
+      setConverting(false);
+      setBuildStatusLabel('');
+      setErrorMsg(err?.message || 'Could not start APK conversion.');
+    }
+  };
+
+  const handleDownloadAndroidZip = async () => {
+    setDownloadingZip(true);
+    setErrorMsg(null);
+    setSuccessMsg(null);
+
+    try {
+      const token = await getAuthToken();
+      const res = await fetch('/api/apk-converter/android-project', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify(config),
+      });
+
+      if (!res.ok) {
+        const text = await res.text();
+        let message = 'Failed to generate Android Studio project.';
+        try {
+          const parsed = JSON.parse(text);
+          if (parsed?.error) message = parsed.error;
+        } catch {
+          if (text) message = text;
+        }
+        throw new Error(message);
+      }
+
+      await syncPermissionsToFirestore(config);
+
+      const blob = await res.blob();
+      const disposition = res.headers.get('Content-Disposition') || '';
+      const match = disposition.match(/filename="([^"]+)"/i);
+      const fallbackName = `${config.shortName.replace(/[^a-zA-Z0-9_-]/g, '') || 'SheruEsports'}-v${config.versionName}-android-studio.zip`;
+      const downloadName = match?.[1] || fallbackName;
+
+      const objectUrl = URL.createObjectURL(blob);
+      const anchor = document.createElement('a');
+      anchor.href = objectUrl;
+      anchor.download = downloadName;
+      document.body.appendChild(anchor);
+      anchor.click();
+      anchor.remove();
+      window.setTimeout(() => URL.revokeObjectURL(objectUrl), 1500);
+
+      setSuccessMsg(
+        config.sourceType === 'uploaded_zip' && config.uploadedZip
+          ? 'Android Studio project (.zip) downloaded with your uploaded project bundled inside assets/www/!'
+          : 'Crash-free Android Studio Kotlin WebView project (.zip) downloaded.'
+      );
+    } catch (err: any) {
+      setErrorMsg(err?.message || 'Could not export Android Studio project.');
+    } finally {
+      setDownloadingZip(false);
+    }
+  };
+
+  const copySha256 = (value: string) => {
+    if (!value) return;
+    navigator.clipboard?.writeText(value).catch(() => {});
+    setCopiedSha(true);
+    window.setTimeout(() => setCopiedSha(false), 1800);
+  };
+
+  if (loading) {
+    return (
+      <div className="p-8 bg-neutral-900 border border-neutral-800 rounded-3xl flex flex-col items-center justify-center gap-3">
+        <Loader2 size={24} className="animate-spin text-purple-400" />
+        <p className="text-xs font-semibold text-neutral-400">Loading APK converter settings...</p>
+      </div>
+    );
+  }
+
+  const lastBuild = config.lastBuild;
+  const apkDownloadHref = lastBuild
+    ? lastBuild.apkDownloadUrl || `/api/apk-converter/download/${encodeURIComponent(lastBuild.apkFileName)}`
+    : null;
+  const aabDownloadHref =
+    lastBuild && lastBuild.aabFileName
+      ? lastBuild.aabDownloadUrl || `/api/apk-converter/download/${encodeURIComponent(lastBuild.aabFileName)}`
+      : null;
+
+  const permissionRows: Array<{
+    key: keyof Pick<
+      ApkConverterConfig,
+      | 'enableNotifications'
+      | 'enableSound'
+      | 'enableMicrophone'
+      | 'enableCamera'
+      | 'enableStorage'
+      | 'enableLocation'
+      | 'promptPermissionsOnLaunch'
+    >;
+    title: string;
+    detail: string;
+    icon: React.ReactNode;
+  }> = [
+    {
+      key: 'enableNotifications',
+      title: 'Push Notifications',
+      detail: 'Android POST_NOTIFICATIONS + custom room ID alerts',
+      icon: <Bell size={16} className="text-purple-400" />,
+    },
+    {
+      key: 'enableSound',
+      title: 'Sound & Match Alerts',
+      detail: 'Tournament countdown chimes & lobby chime audio',
+      icon: <Volume2 size={16} className="text-amber-400" />,
+    },
+    {
+      key: 'enableMicrophone',
+      title: 'Microphone Access',
+      detail: 'Android RECORD_AUDIO + team voice support',
+      icon: <Mic size={16} className="text-sky-400" />,
+    },
+    {
+      key: 'enableCamera',
+      title: 'Camera Capture',
+      detail: 'Android CAMERA for KYC & result screenshots',
+      icon: <Camera size={16} className="text-pink-400" />,
+    },
+    {
+      key: 'enableStorage',
+      title: 'Media & File Upload',
+      detail: 'Android READ_MEDIA_IMAGES for payment slips & avatars',
+      icon: <FolderOpen size={16} className="text-emerald-400" />,
+    },
+    {
+      key: 'enableLocation',
+      title: 'Approximate Location',
+      detail: 'Android ACCESS_COARSE_LOCATION for regional servers',
+      icon: <MapPin size={16} className="text-orange-400" />,
+    },
+    {
+      key: 'promptPermissionsOnLaunch',
+      title: 'Direct Prompt on Launch',
+      detail: 'Ask enabled device permissions right when the app opens',
+      icon: <ShieldCheck size={16} className="text-violet-400" />,
+    },
+  ];
+
+  return (
+    <div className="space-y-5">
+      <div className="p-5 bg-neutral-900 border border-neutral-800 rounded-3xl space-y-4">
+        <div className="flex items-start justify-between gap-3">
+          <div>
+            <h3 className="text-base font-bold text-white tracking-tight flex items-center gap-2">
+              <Smartphone size={18} className="text-purple-400 shrink-0" />
+              Website & ZIP to APK Converter
+            </h3>
+            <p className="text-xs text-neutral-400 mt-1">
+              Build from a live HTTPS URL or upload a project ZIP directly with crash-free Android permissions.
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={() => void loadConfig()}
+            disabled={loading || converting || uploadingZip}
+            className="min-h-[44px] px-3.5 rounded-xl bg-neutral-950 border border-neutral-800 text-neutral-300 hover:text-white text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap shrink-0"
+          >
+            <RefreshCw size={14} />
+            Reload
+          </button>
+        </div>
+
+        {errorMsg && (
+          <div className="p-3.5 rounded-2xl bg-red-500/10 border border-red-500/30 text-xs text-red-300 flex items-start gap-2.5">
+            <AlertCircle size={16} className="text-red-400 shrink-0 mt-0.5" />
+            <span>{errorMsg}</span>
+          </div>
+        )}
+
+        {successMsg && (
+          <div className="p-3.5 rounded-2xl bg-emerald-500/10 border border-emerald-500/30 text-xs text-emerald-300 flex items-start gap-2.5">
+            <CheckCircle2 size={16} className="text-emerald-400 shrink-0 mt-0.5" />
+            <span>{successMsg}</span>
+          </div>
+        )}
+
+        {/* Source Switcher: Live URL vs Project ZIP Upload */}
+        <div className="grid grid-cols-2 gap-2.5">
+          <button
+            type="button"
+            onClick={() =>
+              setConfig((prev) => ({
+                ...prev,
+                sourceType: 'url',
+                appUrl:
+                  prev.uploadedZip && prev.appUrl.includes(prev.uploadedZip.previewPath.replace(/\/+$/, ''))
+                    ? detectLiveHttpsOrigin()
+                    : prev.appUrl,
+              }))
+            }
+            className={`min-h-[48px] px-3.5 py-2.5 rounded-2xl border text-left transition-all ${
+              config.sourceType === 'url'
+                ? 'bg-purple-600/15 border-purple-500 text-white'
+                : 'bg-black border-neutral-800 text-neutral-400 hover:border-neutral-700'
+            }`}
+          >
+            <div className="flex items-center gap-2 text-xs font-bold">
+              <Globe size={14} className="text-purple-400 shrink-0" />
+              Live Website URL
+            </div>
+            <p className="text-[11px] text-neutral-400 mt-0.5 truncate">Convert active HTTPS site</p>
+          </button>
+
+          <button
+            type="button"
+            onClick={() =>
+              setConfig((prev) => ({
+                ...prev,
+                sourceType: 'uploaded_zip',
+                appUrl: prev.uploadedZip ? prev.uploadedZip.liveUrl.replace(/\/+$/, '') : prev.appUrl,
+              }))
+            }
+            className={`min-h-[48px] px-3.5 py-2.5 rounded-2xl border text-left transition-all ${
+              config.sourceType === 'uploaded_zip'
+                ? 'bg-emerald-600/15 border-emerald-500 text-white'
+                : 'bg-black border-neutral-800 text-neutral-400 hover:border-neutral-700'
+            }`}
+          >
+            <div className="flex items-center gap-2 text-xs font-bold">
+              <FileArchive size={14} className="text-emerald-400 shrink-0" />
+              Upload Project ZIP
+            </div>
+            <p className="text-[11px] text-neutral-400 mt-0.5 truncate">Host ZIP & build APK live</p>
+          </button>
+        </div>
+
+        {/* Project ZIP Uploader Section */}
+        {config.sourceType === 'uploaded_zip' && (
+          <div className="p-4 rounded-2xl bg-black border border-neutral-800 space-y-3">
+            <input
+              ref={zipInputRef}
+              type="file"
+              accept=".zip,application/zip,application/x-zip-compressed"
+              className="hidden"
+              onChange={(e) => void handleProjectZipUpload(e)}
+            />
+
+            <div className="flex items-center justify-between gap-3">
+              <div className="min-w-0">
+                <p className="text-xs font-bold text-white">Direct Project ZIP Upload (.zip)</p>
+                <p className="text-[11px] text-neutral-400 mt-0.5">
+                  Upload a built web project ZIP (index.html / dist / build) up to 85 MB. Automatically hosted live with SPA routing & manifest.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => zipInputRef.current?.click()}
+                disabled={uploadingZip || converting}
+                className="min-h-[44px] px-4 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-60 text-xs font-bold text-white flex items-center gap-2 whitespace-nowrap shrink-0"
+              >
+                {uploadingZip ? <Loader2 size={14} className="animate-spin" /> : <Upload size={14} />}
+                {uploadingZip ? 'Uploading...' : config.uploadedZip ? 'Replace ZIP' : 'Choose ZIP'}
+              </button>
+            </div>
+
+            {uploadingZip && (
+              <div className="space-y-1.5 pt-1">
+                <div className="flex items-center justify-between text-[11px] text-neutral-300">
+                  <span>Uploading & extracting project ZIP...</span>
+                  <span className="font-bold text-emerald-400 tabular-nums">{zipUploadPct}%</span>
+                </div>
+                <div className="w-full h-2 rounded-full bg-neutral-800 overflow-hidden">
+                  <div
+                    className="h-full bg-emerald-500 transition-all duration-200"
+                    style={{ width: `${zipUploadPct}%` }}
+                  />
+                </div>
+              </div>
+            )}
+
+            {config.uploadedZip && (
+              <div className="p-3.5 rounded-xl bg-neutral-900 border border-neutral-800 space-y-2.5">
+                <div className="flex items-start justify-between gap-3">
+                  <div className="min-w-0">
+                    <p className="text-xs font-bold text-white truncate">{config.uploadedZip.fileName}</p>
+                    <p className="text-[11px] text-neutral-400 mt-0.5 tabular-nums">
+                      {config.uploadedZip.fileCount} files · {formatMb(config.uploadedZip.totalBytes)} · Live at{' '}
+                      {config.uploadedZip.previewPath}
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => void handleRemoveUploadedZip()}
+                    disabled={removingZip || converting}
+                    title="Remove uploaded ZIP"
+                    className="min-h-[38px] px-2.5 rounded-lg bg-red-500/10 border border-red-500/30 text-red-300 hover:bg-red-500/20 text-xs font-semibold flex items-center gap-1 shrink-0"
+                  >
+                    {removingZip ? <Loader2 size={13} className="animate-spin" /> : <Trash2 size={13} />}
+                    Clear
+                  </button>
+                </div>
+
+                <div className="flex items-center justify-between gap-2 pt-1">
+                  <a
+                    href={config.uploadedZip.previewPath}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="inline-flex items-center gap-1.5 text-xs font-semibold text-emerald-400 hover:text-emerald-300"
+                  >
+                    <ExternalLink size={13} />
+                    Open Live ZIP Preview
+                  </a>
+                  <span className="text-[11px] text-neutral-400">Ready for APK Build</span>
+                </div>
+              </div>
+            )}
+          </div>
+        )}
+
+        <div className="space-y-3 pt-1">
+          <div>
+            <div className="flex items-center justify-between gap-2 mb-1.5">
+              <label className="text-xs font-semibold text-neutral-300 flex items-center gap-1.5">
+                <Globe size={13} className="text-purple-400" />
+                {config.sourceType === 'uploaded_zip' ? 'Hosted ZIP Live URL (HTTPS)' : 'Live Website URL (HTTPS)'}
+              </label>
+              <button
+                type="button"
+                onClick={() =>
+                  setConfig((prev) => ({
+                    ...prev,
+                    appUrl:
+                      prev.sourceType === 'uploaded_zip' && prev.uploadedZip
+                        ? `${detectLiveHttpsOrigin()}${prev.uploadedZip.previewPath.replace(/\/+$/, '')}`
+                        : detectLiveHttpsOrigin(),
+                  }))
+                }
+                className="text-xs font-semibold text-purple-400 hover:text-purple-300 whitespace-nowrap"
+              >
+                Use Current Origin
+              </button>
+            </div>
+            <input
+              type="url"
+              value={config.appUrl}
+              onChange={(e) => setConfig((prev) => ({ ...prev, appUrl: e.target.value }))}
+              placeholder={SHARED_LIVE_FALLBACK_URL}
+              className="w-full min-h-[44px] px-3.5 py-2.5 rounded-xl bg-black border border-neutral-800 text-xs text-white focus:outline-none focus:border-purple-500"
+            />
+          </div>
+
+          <div className="grid grid-cols-2 gap-3">
+            <div>
+              <label className="block text-xs font-semibold text-neutral-300 mb-1.5">App Name</label>
+              <input
+                type="text"
+                value={config.appName}
+                onChange={(e) => setConfig((prev) => ({ ...prev, appName: e.target.value }))}
+                className="w-full min-h-[44px] px-3.5 py-2.5 rounded-xl bg-black border border-neutral-800 text-xs text-white focus:outline-none focus:border-purple-500"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-semibold text-neutral-300 mb-1.5">Short Name</label>
+              <input
+                type="text"
+                value={config.shortName}
+                onChange={(e) => setConfig((prev) => ({ ...prev, shortName: e.target.value }))}
+                className="w-full min-h-[44px] px-3.5 py-2.5 rounded-xl bg-black border border-neutral-800 text-xs text-white focus:outline-none focus:border-purple-500"
+              />
+            </div>
+          </div>
+
+          <div className="grid grid-cols-3 gap-3">
+            <div className="col-span-3 sm:col-span-1">
+              <label className="block text-xs font-semibold text-neutral-300 mb-1.5">Package ID</label>
+              <input
+                type="text"
+                value={config.packageId}
+                onChange={(e) => setConfig((prev) => ({ ...prev, packageId: e.target.value }))}
+                placeholder="com.sheruesports.app"
+                className="w-full min-h-[44px] px-3.5 py-2.5 rounded-xl bg-black border border-neutral-800 text-xs text-white focus:outline-none focus:border-purple-500"
+              />
+            </div>
+            <div className="col-span-1">
+              <label className="block text-xs font-semibold text-neutral-300 mb-1.5">Version</label>
+              <input
+                type="text"
+                value={config.versionName}
+                onChange={(e) => setConfig((prev) => ({ ...prev, versionName: e.target.value }))}
+                placeholder="1.0.0"
+                className="w-full min-h-[44px] px-3.5 py-2.5 rounded-xl bg-black border border-neutral-800 text-xs text-white tabular-nums focus:outline-none focus:border-purple-500"
+              />
+            </div>
+            <div className="col-span-2 sm:col-span-1">
+              <label className="block text-xs font-semibold text-neutral-300 mb-1.5">Build Code</label>
+              <input
+                type="number"
+                min={1}
+                value={config.versionCode}
+                onChange={(e) =>
+                  setConfig((prev) => ({
+                    ...prev,
+                    versionCode: Math.max(1, parseInt(e.target.value || '1', 10) || 1),
+                  }))
+                }
+                className="w-full min-h-[44px] px-3.5 py-2.5 rounded-xl bg-black border border-neutral-800 text-xs text-white tabular-nums focus:outline-none focus:border-purple-500"
+              />
+            </div>
+          </div>
+
+          <div className="flex items-center justify-between gap-3 p-3.5 rounded-2xl bg-black border border-neutral-800">
+            <div className="flex items-center gap-3 min-w-0">
+              <SafeImage
+                src={config.iconUrl}
+                fallbackSrc="/app-icon-512.png"
+                alt="APK Icon"
+                className="w-12 h-12 rounded-2xl object-cover border border-neutral-700 shrink-0"
+              />
+              <div className="min-w-0">
+                <p className="text-xs font-semibold text-white truncate">Launcher App Icon</p>
+                <p className="text-[11px] text-neutral-400 truncate">512x512 square PNG recommended</p>
+              </div>
+            </div>
+
+            <div className="flex items-center gap-2 shrink-0">
+              <input
+                ref={fileInputRef}
+                type="file"
+                accept="image/png,image/jpeg,image/webp"
+                className="hidden"
+                onChange={(e) => void handleIconUpload(e)}
+              />
+              <button
+                type="button"
+                onClick={() => fileInputRef.current?.click()}
+                disabled={uploadingIcon}
+                className="min-h-[44px] px-3 rounded-xl bg-neutral-900 border border-neutral-700 text-xs font-semibold text-white hover:border-purple-500 flex items-center gap-1.5 whitespace-nowrap"
+              >
+                {uploadingIcon ? <Loader2 size={14} className="animate-spin" /> : <Upload size={14} />}
+                Upload
+              </button>
+              <button
+                type="button"
+                onClick={() =>
+                  setConfig((prev) => ({
+                    ...prev,
+                    iconUrl: '/app-icon-512.png',
+                    maskableIconUrl: '/app-icon-maskable.png',
+                  }))
+                }
+                title="Reset default icon"
+                className="min-h-[44px] px-3 rounded-xl bg-neutral-900 border border-neutral-800 text-xs font-semibold text-neutral-400 hover:text-white flex items-center gap-1 whitespace-nowrap"
+              >
+                <RotateCcw size={13} />
+              </button>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-2 gap-3">
+            <div>
+              <label className="block text-xs font-semibold text-neutral-300 mb-1.5">Theme Color</label>
+              <div className="flex items-center gap-2 min-h-[44px] px-3 rounded-xl bg-black border border-neutral-800">
+                <input
+                  type="color"
+                  value={config.themeColor}
+                  onChange={(e) => setConfig((prev) => ({ ...prev, themeColor: e.target.value }))}
+                  className="w-7 h-7 rounded bg-transparent border-0 cursor-pointer"
+                />
+                <input
+                  type="text"
+                  value={config.themeColor}
+                  onChange={(e) => setConfig((prev) => ({ ...prev, themeColor: e.target.value }))}
+                  className="w-full bg-transparent text-xs text-white focus:outline-none uppercase"
+                />
+              </div>
+            </div>
+            <div>
+              <label className="block text-xs font-semibold text-neutral-300 mb-1.5">Splash Color</label>
+              <div className="flex items-center gap-2 min-h-[44px] px-3 rounded-xl bg-black border border-neutral-800">
+                <input
+                  type="color"
+                  value={config.backgroundColor}
+                  onChange={(e) => setConfig((prev) => ({ ...prev, backgroundColor: e.target.value }))}
+                  className="w-7 h-7 rounded bg-transparent border-0 cursor-pointer"
+                />
+                <input
+                  type="text"
+                  value={config.backgroundColor}
+                  onChange={(e) => setConfig((prev) => ({ ...prev, backgroundColor: e.target.value }))}
+                  className="w-full bg-transparent text-xs text-white focus:outline-none uppercase"
+                />
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      {/* Engine & Signing Configuration */}
+      <div className="p-5 bg-neutral-900 border border-neutral-800 rounded-3xl space-y-4">
+        <div>
+          <h4 className="text-sm font-bold text-white flex items-center gap-2">
+            <Layers size={16} className="text-purple-400" />
+            Conversion Engine & Signing
+          </h4>
+          <p className="text-xs text-neutral-400 mt-1">
+            Chrome TWA prevents Android WebView crashes and keeps Google Sign-In working smoothly.
+          </p>
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+          <button
+            type="button"
+            onClick={() => setConfig((prev) => ({ ...prev, engine: 'twa_customtabs' }))}
+            className={`p-3.5 rounded-2xl border text-left transition-all ${
+              config.engine === 'twa_customtabs'
+                ? 'bg-purple-600/15 border-purple-500 text-white'
+                : 'bg-black border-neutral-800 text-neutral-400 hover:border-neutral-700'
+            }`}
+          >
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-xs font-bold">Crash-Free Chrome TWA</span>
+              {config.engine === 'twa_customtabs' && <Check size={14} className="text-purple-400" />}
+            </div>
+            <p className="text-[11px] text-neutral-400 mt-1">
+              Recommended. Fullscreen app shell powered by Chrome Custom Tabs.
+            </p>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setConfig((prev) => ({ ...prev, engine: 'webview' }))}
+            className={`p-3.5 rounded-2xl border text-left transition-all ${
+              config.engine === 'webview'
+                ? 'bg-purple-600/15 border-purple-500 text-white'
+                : 'bg-black border-neutral-800 text-neutral-400 hover:border-neutral-700'
+            }`}
+          >
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-xs font-bold">Embedded WebView</span>
+              {config.engine === 'webview' && <Check size={14} className="text-purple-400" />}
+            </div>
+            <p className="text-[11px] text-neutral-400 mt-1">
+              Includes crash-guard renderer recovery & native AndroidBridge.
+            </p>
+          </button>
+        </div>
+
+        <div className="grid grid-cols-3 gap-3">
+          <div>
+            <label className="block text-xs font-semibold text-neutral-300 mb-1.5">Display</label>
+            <select
+              value={config.display}
+              onChange={(e) =>
+                setConfig((prev) => ({ ...prev, display: e.target.value as ApkDisplayMode }))
+              }
+              className="w-full min-h-[44px] px-3 rounded-xl bg-black border border-neutral-800 text-xs text-white focus:outline-none focus:border-purple-500"
+            >
+              <option value="standalone">Standalone</option>
+              <option value="fullscreen">Fullscreen</option>
+            </select>
+          </div>
+          <div>
+            <label className="block text-xs font-semibold text-neutral-300 mb-1.5">Orientation</label>
+            <select
+              value={config.orientation}
+              onChange={(e) =>
+                setConfig((prev) => ({ ...prev, orientation: e.target.value as ApkOrientationMode }))
+              }
+              className="w-full min-h-[44px] px-3 rounded-xl bg-black border border-neutral-800 text-xs text-white focus:outline-none focus:border-purple-500"
+            >
+              <option value="portrait">Portrait</option>
+              <option value="default">Auto</option>
+            </select>
+          </div>
+          <div>
+            <label className="block text-xs font-semibold text-neutral-300 mb-1.5">Signing</label>
+            <select
+              value={config.signingMode}
+              onChange={(e) =>
+                setConfig((prev) => ({ ...prev, signingMode: e.target.value as SigningMode }))
+              }
+              className="w-full min-h-[44px] px-3 rounded-xl bg-black border border-neutral-800 text-xs text-white focus:outline-none focus:border-purple-500"
+            >
+              <option value="auto">Auto Sign</option>
+              {hasSavedKeystore && <option value="reuse">Reuse Key</option>}
+              <option value="unsigned">Unsigned</option>
+            </select>
+          </div>
+        </div>
+
+        <div>
+          <label className="text-xs font-semibold text-neutral-300 mb-1.5 flex items-center gap-1.5">
+            <Key size={13} className="text-amber-400" />
+            AssetLinks SHA-256 Fingerprint (Optional)
+          </label>
+          <input
+            type="text"
+            value={config.sha256Fingerprint}
+            onChange={(e) => setConfig((prev) => ({ ...prev, sha256Fingerprint: e.target.value }))}
+            placeholder="AA:BB:CC:... (auto-filled after signed build)"
+            className="w-full min-h-[44px] px-3.5 py-2.5 rounded-xl bg-black border border-neutral-800 text-xs text-white focus:outline-none focus:border-purple-500"
+          />
+        </div>
+      </div>
+
+      {/* Direct App Permissions */}
+      <div className="p-5 bg-neutral-900 border border-neutral-800 rounded-3xl space-y-4">
+        <div>
+          <h4 className="text-sm font-bold text-white flex items-center gap-2">
+            <ShieldCheck size={16} className="text-emerald-400" />
+            Direct App Permissions
+          </h4>
+          <p className="text-xs text-neutral-400 mt-1">
+            Synced directly to both the converted APK AndroidManifest and in-app runtime permission prompts.
+          </p>
+        </div>
+
+        <div className="divide-y divide-neutral-800 rounded-2xl bg-black border border-neutral-800 overflow-hidden">
+          {permissionRows.map((item) => {
+            const enabled = Boolean(config[item.key]);
+            return (
+              <button
+                key={item.key}
+                type="button"
+                onClick={() =>
+                  setConfig((prev) => ({
+                    ...prev,
+                    [item.key]: !prev[item.key],
+                  }))
+                }
+                className="w-full min-h-[56px] px-3.5 py-3 flex items-center justify-between gap-3 text-left hover:bg-neutral-900/60 transition-colors"
+              >
+                <div className="flex items-center gap-3 min-w-0">
+                  <span className="shrink-0">{item.icon}</span>
+                  <div className="min-w-0">
+                    <p className="text-xs font-semibold text-white">{item.title}</p>
+                    <p className="text-[11px] text-neutral-400 truncate">{item.detail}</p>
+                  </div>
+                </div>
+                <span
+                  className={`w-11 h-6 rounded-full p-0.5 transition-colors shrink-0 flex items-center ${
+                    enabled ? 'bg-emerald-500 justify-end' : 'bg-neutral-700 justify-start'
+                  }`}
+                >
+                  <span className="w-5 h-5 rounded-full bg-white shadow" />
+                </span>
+              </button>
+            );
+          })}
+        </div>
+
+        <button
+          type="button"
+          onClick={() => void handleSaveConfig(false)}
+          disabled={saving || converting || uploadingZip}
+          className="w-full min-h-[46px] px-4 rounded-2xl bg-neutral-950 border border-neutral-700 hover:border-purple-500 text-xs font-bold text-white flex items-center justify-center gap-2 transition-colors"
+        >
+          {saving ? <Loader2 size={15} className="animate-spin" /> : <Save size={15} className="text-purple-400" />}
+          Save Settings & Direct Permissions
+        </button>
+      </div>
+
+      {/* Convert & Download Actions */}
+      <div className="p-5 bg-neutral-900 border border-neutral-800 rounded-3xl space-y-4">
+        <div>
+          <h4 className="text-sm font-bold text-white flex items-center gap-2">
+            <Sparkles size={16} className="text-purple-400" />
+            Convert & Export APK
+          </h4>
+          <p className="text-xs text-neutral-400 mt-1">
+            {config.sourceType === 'uploaded_zip'
+              ? 'Compile your uploaded project ZIP into a live APK or download the bundled Android Studio project ZIP.'
+              : 'Generate an installable signed APK online or export the complete crash-proof Android Studio project ZIP anytime.'}
+          </p>
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <button
+            type="button"
+            onClick={() => void handleStartConvert()}
+            disabled={converting || downloadingZip || uploadingZip}
+            className="min-h-[48px] px-4 rounded-2xl bg-purple-600 hover:bg-purple-500 disabled:opacity-60 text-xs font-bold text-white flex items-center justify-center gap-2 transition-colors shadow-lg shadow-purple-600/20"
+          >
+            {converting ? <Loader2 size={16} className="animate-spin" /> : <Smartphone size={16} />}
+            {converting
+              ? 'Converting APK...'
+              : config.sourceType === 'uploaded_zip'
+                ? 'Convert ZIP to Live APK'
+                : 'Convert Website to APK'}
+          </button>
+
+          <button
+            type="button"
+            onClick={() => void handleDownloadAndroidZip()}
+            disabled={downloadingZip || converting || uploadingZip}
+            className="min-h-[48px] px-4 rounded-2xl bg-neutral-950 border border-neutral-700 hover:border-emerald-500 disabled:opacity-60 text-xs font-bold text-white flex items-center justify-center gap-2 transition-colors"
+          >
+            {downloadingZip ? (
+              <Loader2 size={16} className="animate-spin text-emerald-400" />
+            ) : (
+              <FileArchive size={16} className="text-emerald-400" />
+            )}
+            {downloadingZip ? 'Packaging ZIP...' : 'Android Studio Project (.zip)'}
+          </button>
+        </div>
+
+        {(converting || logs.length > 0) && (
+          <div className="p-3.5 rounded-2xl bg-black border border-neutral-800 space-y-2.5">
+            <div className="flex items-center justify-between text-xs gap-2">
+              <span className="font-semibold text-neutral-300 truncate">
+                {buildStatusLabel || 'Conversion Progress'}
+              </span>
+              <span className="font-bold text-purple-400 tabular-nums shrink-0">
+                {converting ? `${elapsedSec}s · ` : ''}
+                {progress}%
+              </span>
+            </div>
+            <div className="w-full h-2 rounded-full bg-neutral-800 overflow-hidden">
+              <div
+                className="h-full bg-purple-500 transition-all duration-300"
+                style={{ width: `${Math.min(100, Math.max(0, progress))}%` }}
+              />
+            </div>
+            {logs.length > 0 && (
+              <div className="max-h-28 overflow-y-auto space-y-1 pt-1">
+                {logs.map((line, idx) => (
+                  <p key={`${idx}_${line.slice(0, 16)}`} className="text-[11px] text-neutral-400 leading-relaxed">
+                    {line}
+                  </p>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
+
+        {lastBuild && apkDownloadHref && (
+          <div className="p-4 rounded-2xl bg-black border border-neutral-800 space-y-3">
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <p className="text-xs font-bold text-white">Latest Converted APK Ready</p>
+                <p className="text-[11px] text-neutral-400 mt-0.5 tabular-nums">
+                  {lastBuild.packageId} · v{lastBuild.appVersion} (Build {lastBuild.versionCode}) ·{' '}
+                  {formatMb(lastBuild.apkSizeBytes)}
+                </p>
+              </div>
+              <span className="text-[11px] font-semibold text-emerald-400 whitespace-nowrap">
+                {lastBuild.engine === 'twa_customtabs' ? 'Chrome TWA' : 'WebView'}
+              </span>
+            </div>
+
+            {lastBuild.sha256Fingerprint && (
+              <div className="flex items-center justify-between gap-2 p-2.5 rounded-xl bg-neutral-900 border border-neutral-800">
+                <p className="text-[11px] text-neutral-300 truncate font-mono">
+                  SHA-256: {lastBuild.sha256Fingerprint}
+                </p>
+                <button
+                  type="button"
+                  onClick={() => copySha256(lastBuild.sha256Fingerprint || '')}
+                  className="px-2.5 py-1.5 rounded-lg bg-neutral-800 text-[11px] font-semibold text-white flex items-center gap-1 shrink-0"
+                >
+                  {copiedSha ? <Check size={12} className="text-emerald-400" /> : <Copy size={12} />}
+                  {copiedSha ? 'Copied' : 'Copy'}
+                </button>
+              </div>
+            )}
+
+            <div className="flex flex-wrap gap-2.5">
+              <a
+                href={apkDownloadHref}
+                download={lastBuild.apkFileName}
+                className="flex-1 min-w-[160px] min-h-[44px] px-4 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-xs font-bold text-white flex items-center justify-center gap-2 transition-colors"
+              >
+                <Download size={15} />
+                Download APK
+              </a>
+              {aabDownloadHref && lastBuild.aabFileName && (
+                <a
+                  href={aabDownloadHref}
+                  download={lastBuild.aabFileName}
+                  className="min-h-[44px] px-4 rounded-xl bg-neutral-900 border border-neutral-700 hover:border-neutral-500 text-xs font-semibold text-neutral-200 flex items-center justify-center gap-2 transition-colors"
+                >
+                  <Download size={14} />
+                  Download AAB
+                </a>
+              )}
+            </div>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}

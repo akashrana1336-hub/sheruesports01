@@ -8,15 +8,35 @@ import './index.css';
 
 if (typeof window !== 'undefined' && 'serviceWorker' in navigator) {
   try {
-    registerSW({
-      immediate: true,
-      onRegisterError(error) {
-        console.warn('Service worker registration notice:', error);
-      },
-    });
+    const isWebView = /;\s*wv\)|WebView/i.test(navigator.userAgent || '') || Boolean((window as any).Android);
+    if (import.meta.env.PROD && !isWebView) {
+      registerSW({
+        immediate: true,
+        onRegisterError(error) {
+          console.warn('Service worker registration notice:', error);
+        },
+      });
+    } else if (import.meta.env.DEV) {
+      navigator.serviceWorker
+        .getRegistrations()
+        .then((regs) => Promise.all(regs.map((r) => r.unregister().catch(() => false))))
+        .catch(() => {});
+    }
   } catch (err) {
     console.warn('Service worker initialization skipped:', err);
   }
+}
+
+if (typeof window !== 'undefined') {
+  window.addEventListener('error', (event) => {
+    const msg = String(event?.message || '');
+    if (
+      msg.includes('ResizeObserver loop') ||
+      msg.includes('Script error.')
+    ) {
+      event.preventDefault();
+    }
+  });
 }
 
 interface ErrorBoundaryProps {
