@@ -146,6 +146,35 @@ function detectLiveHttpsOrigin(): string {
   return SHARED_LIVE_FALLBACK_URL;
 }
 
+class TransientHttpError extends Error {
+  status: number;
+  constructor(message: string, status: number) {
+    super(message);
+    this.status = status;
+  }
+}
+
+async function parseSafeJsonResponse<T = any>(res: Response, fallbackError: string): Promise<T> {
+  const rawText = await res.text();
+  if (!rawText || !rawText.trim()) {
+    if (res.status === 502 || res.status === 503 || res.status === 504 || res.status === 0) {
+      throw new TransientHttpError(`Server busy (HTTP ${res.status}). Reconnecting...`, res.status);
+    }
+    throw new Error(`${fallbackError} (Empty HTTP ${res.status} response)`);
+  }
+  try {
+    return JSON.parse(rawText) as T;
+  } catch {
+    if (res.status === 502 || res.status === 503 || res.status === 504) {
+      throw new TransientHttpError(`Server temporarily busy (HTTP ${res.status}).`, res.status);
+    }
+    const cleanText = rawText.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 140);
+    throw new Error(
+      res.ok ? `${fallbackError}: Invalid server response.` : `HTTP ${res.status}: ${cleanText || fallbackError}`
+    );
+  }
+}
+
 export default function AdminApkConverterTab() {
   const [config, setConfig] = useState<ApkConverterConfig>(DEFAULT_CONFIG);
   const [hasSavedKeystore, setHasSavedKeystore] = useState(false);
@@ -229,9 +258,9 @@ export default function AdminApkConverterTab() {
     }
   };
 
-  const loadConfig = async () => {
+  const loadConfig = async (attempt = 0) => {
     setLoading(true);
-    setErrorMsg(null);
+    if (attempt === 0) setErrorMsg(null);
     try {
       const token = await getAuthToken();
       const res = await fetch('/api/apk-converter/config', {
@@ -239,13 +268,21 @@ export default function AdminApkConverterTab() {
           Authorization: `Bearer ${token}`,
         },
       });
-      const data = await res.json();
+      const data = await parseSafeJsonResponse(res, 'Failed to load APK converter settings.');
       if (!res.ok || !data?.success) {
         throw new Error(data?.error || 'Failed to load APK converter settings.');
       }
       setConfig(data.config);
       setHasSavedKeystore(Boolean(data.hasSavedKeystore));
+      setErrorMsg(null);
     } catch (err: any) {
+      const isTransient =
+        err instanceof TransientHttpError ||
+        /Empty HTTP 50[234]|Failed to fetch|NetworkError/i.test(String(err?.message || ''));
+      if (isTransient && attempt < 1) {
+        await new Promise((r) => window.setTimeout(r, 550));
+        return loadConfig(attempt + 1);
+      }
       setErrorMsg(err?.message || 'Unable to load APK converter settings.');
     } finally {
       setLoading(false);
@@ -272,7 +309,7 @@ export default function AdminApkConverterTab() {
         },
         body: JSON.stringify(config),
       });
-      const data = await res.json();
+      const data = await parseSafeJsonResponse(res, 'Failed to save converter settings.');
       if (!res.ok || !data?.success) {
         throw new Error(data?.error || 'Failed to save converter settings.');
       }
@@ -322,7 +359,7 @@ export default function AdminApkConverterTab() {
         },
         body: JSON.stringify({ imageBase64: base64 }),
       });
-      const data = await res.json();
+      const data = await parseSafeJsonResponse(res, 'Icon upload failed.');
       if (!res.ok || !data?.success || !data?.url) {
         throw new Error(data?.error || 'Icon upload failed.');
       }
@@ -382,15 +419,21 @@ export default function AdminApkConverterTab() {
         };
 
         xhr.onload = () => {
+          const text = xhr.responseText || '';
+          if (!text.trim()) {
+            reject(new Error(`Server returned empty response (HTTP ${xhr.status}). Please try again.`));
+            return;
+          }
           try {
-            const parsed = JSON.parse(xhr.responseText || '{}');
+            const parsed = JSON.parse(text);
             if (xhr.status >= 200 && xhr.status < 300 && parsed?.success) {
               resolve(parsed);
             } else {
               reject(new Error(parsed?.error || `Upload failed (HTTP ${xhr.status}).`));
             }
           } catch {
-            reject(new Error(`Upload failed (HTTP ${xhr.status}).`));
+            const snippet = text.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 120);
+            reject(new Error(snippet || `Upload failed (HTTP ${xhr.status}).`));
           }
         };
         xhr.onerror = () => reject(new Error('Network error while uploading ZIP file.'));
@@ -421,17 +464,23 @@ export default function AdminApkConverterTab() {
       if (Array.isArray(data.logs)) setZipBuildLogs(data.logs);
 
       await new Promise<void>((resolveJob, rejectJob) => {
+        let pollingZipNow = false;
+        let transientErrors = 0;
+
         const pollZip = async () => {
+          if (pollingZipNow) return;
+          pollingZipNow = true;
           try {
             const freshToken = await getAuthToken();
             const stRes = await fetch(`/api/apk-converter/zip-status/${encodeURIComponent(zipJobId)}`, {
               headers: { Authorization: `Bearer ${freshToken}` },
             });
-            const stData = await stRes.json();
+            const stData = await parseSafeJsonResponse(stRes, 'Failed to check ZIP compile status.');
             if (!stRes.ok || !stData?.success) {
               throw new Error(stData?.error || 'Failed to check ZIP compile status.');
             }
 
+            transientErrors = 0;
             setZipUploadPct((prev) => Math.max(prev, Number(stData.progress || prev)));
             if (Array.isArray(stData.logs)) {
               setZipBuildLogs(stData.logs);
@@ -458,21 +507,31 @@ export default function AdminApkConverterTab() {
               }
               rejectJob(new Error(stData.error || 'Failed to compile uploaded source ZIP.'));
             }
-          } catch (err) {
+          } catch (err: any) {
+            const isTransient =
+              err instanceof TransientHttpError ||
+              /Failed to fetch|NetworkError|timeout/i.test(String(err?.message || ''));
+            if (isTransient && transientErrors < 4) {
+              transientErrors += 1;
+              setZipStageLabel(`Reconnecting (${transientErrors}/4)...`);
+              return;
+            }
             if (zipPollTimerRef.current !== null) {
               window.clearInterval(zipPollTimerRef.current);
               zipPollTimerRef.current = null;
             }
             rejectJob(err);
+          } finally {
+            pollingZipNow = false;
           }
         };
 
         zipPollTimerRef.current = window.setInterval(() => {
           void pollZip();
-        }, 750);
+        }, 650);
         window.setTimeout(() => {
           void pollZip();
-        }, 400);
+        }, 300);
       });
     } catch (err: any) {
       setErrorMsg(err?.message || 'Failed to process uploaded project ZIP.');
@@ -493,7 +552,7 @@ export default function AdminApkConverterTab() {
           Authorization: `Bearer ${token}`,
         },
       });
-      const data = await res.json();
+      const data = await parseSafeJsonResponse(res, 'Failed to remove uploaded ZIP.');
       if (!res.ok || !data?.success) {
         throw new Error(data?.error || 'Failed to remove uploaded ZIP.');
       }
@@ -536,7 +595,7 @@ export default function AdminApkConverterTab() {
         },
         body: JSON.stringify(config),
       });
-      const data = await res.json();
+      const data = await parseSafeJsonResponse(res, 'Failed to start APK conversion.');
       if (!res.ok || !data?.success || !data?.buildId) {
         throw new Error(data?.error || 'Failed to start APK conversion.');
       }
@@ -548,7 +607,12 @@ export default function AdminApkConverterTab() {
       setLogs(Array.isArray(data.logs) ? data.logs : ['Conversion job queued...']);
       setBuildStatusLabel('Queued on APK compiler...');
 
+      let pollingApkNow = false;
+      let transientErrors = 0;
+
       const pollOnce = async () => {
+        if (pollingApkNow) return;
+        pollingApkNow = true;
         try {
           const freshToken = await getAuthToken();
           const statusRes = await fetch(`/api/apk-converter/status/${encodeURIComponent(buildId)}`, {
@@ -556,11 +620,12 @@ export default function AdminApkConverterTab() {
               Authorization: `Bearer ${freshToken}`,
             },
           });
-          const statusData = await statusRes.json();
+          const statusData = await parseSafeJsonResponse(statusRes, 'Failed to check conversion status.');
           if (!statusRes.ok || !statusData?.success) {
             throw new Error(statusData?.error || 'Failed to check conversion status.');
           }
 
+          transientErrors = 0;
           setProgress((prev) => Math.max(prev, Number(statusData.progress || 0)));
           if (Array.isArray(statusData.logs)) {
             setLogs(statusData.logs);
@@ -594,19 +659,29 @@ export default function AdminApkConverterTab() {
             setBuildStatusLabel('Queued on APK compiler...');
           }
         } catch (pollErr: any) {
+          const isTransient =
+            pollErr instanceof TransientHttpError ||
+            /Failed to fetch|NetworkError|timeout/i.test(String(pollErr?.message || ''));
+          if (isTransient && transientErrors < 4) {
+            transientErrors += 1;
+            setBuildStatusLabel(`Reconnecting to compiler (${transientErrors}/4)...`);
+            return;
+          }
           clearTimers();
           setConverting(false);
           setBuildStatusLabel('Status check interrupted');
           setErrorMsg(pollErr?.message || 'Lost connection while checking APK build progress.');
+        } finally {
+          pollingApkNow = false;
         }
       };
 
       pollTimerRef.current = window.setInterval(() => {
         void pollOnce();
-      }, 900);
+      }, 850);
       window.setTimeout(() => {
         void pollOnce();
-      }, 500);
+      }, 400);
     } catch (err: any) {
       clearTimers();
       setConverting(false);
@@ -781,9 +856,19 @@ export default function AdminApkConverterTab() {
         </div>
 
         {errorMsg && (
-          <div className="p-3.5 rounded-2xl bg-red-500/10 border border-red-500/30 text-xs text-red-300 flex items-start gap-2.5">
-            <AlertCircle size={16} className="text-red-400 shrink-0 mt-0.5" />
-            <span>{errorMsg}</span>
+          <div className="p-3.5 rounded-2xl bg-red-500/10 border border-red-500/30 text-xs text-red-300 flex items-center justify-between gap-2.5">
+            <div className="flex items-start gap-2.5 min-w-0">
+              <AlertCircle size={16} className="text-red-400 shrink-0 mt-0.5" />
+              <span className="break-words">{errorMsg}</span>
+            </div>
+            <button
+              type="button"
+              onClick={() => void loadConfig()}
+              disabled={loading || converting || uploadingZip}
+              className="px-2.5 py-1.5 rounded-lg bg-red-500/20 hover:bg-red-500/30 text-[11px] font-bold text-red-200 shrink-0"
+            >
+              Retry
+            </button>
           </div>
         )}
 

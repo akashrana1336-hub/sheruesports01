@@ -122,6 +122,14 @@ const activeZipJobs = new Map<string, ZipUploadBuildJobState>();
 const cloudAccessTokens = new Map<string, string>();
 const backgroundPollTimers = new Map<string, NodeJS.Timeout>();
 const finalizingJobs = new Set<string>();
+const verifiedAdminCache = new Map<
+  string,
+  { value: { uid: string; email: string; emailVerified: boolean }; expiresAt: number }
+>();
+
+export function invalidateVerifiedAdminCache() {
+  verifiedAdminCache.clear();
+}
 
 function ensureDirectories() {
   for (const dir of [DATA_DIR, HOSTED_ZIPS_DIR, KEYSTORE_DIR, BUILDS_DIR]) {
@@ -137,7 +145,11 @@ export function getConvertedApksDir(): string {
 }
 
 function resolveDefaultLiveUrl(detectedOrigin?: string): string {
-  const candidate = String(detectedOrigin || process.env.APP_URL || "").trim().replace(/\/+$/, "");
+  const candidate = String(
+    detectedOrigin || process.env.RENDER_EXTERNAL_URL || process.env.APP_URL || ""
+  )
+    .trim()
+    .replace(/\/+$/, "");
   if (candidate.startsWith("https://") && !candidate.includes("localhost")) {
     return candidate;
   }
@@ -372,6 +384,12 @@ export async function verifyCallerAdmin(
   const idToken = header.slice(7).trim();
   if (!idToken) return null;
 
+  const tokenHash = crypto.createHash("sha256").update(idToken).digest("hex");
+  const cached = verifiedAdminCache.get(tokenHash);
+  if (cached && cached.expiresAt > Date.now()) {
+    return cached.value;
+  }
+
   let uid = "";
   let email = "";
   let emailVerified = false;
@@ -430,7 +448,16 @@ export async function verifyCallerAdmin(
   }
 
   if (!isAdmin) return null;
-  return { uid, email, emailVerified };
+
+  const result = { uid, email, emailVerified };
+  if (verifiedAdminCache.size >= 100) {
+    verifiedAdminCache.clear();
+  }
+  verifiedAdminCache.set(tokenHash, {
+    value: result,
+    expiresAt: Date.now() + 60_000,
+  });
+  return result;
 }
 
 export function validateAndSanitizeApkInput(
@@ -1320,6 +1347,223 @@ function finalizeExtractedWebRoot(
   return { config: saved, uploadInfo };
 }
 
+function buildLightweightEsbuildRunnerScript(): string {
+  return `
+const fs = require("fs");
+const path = require("path");
+const { createRequire } = require("module");
+
+(async () => {
+  const sourceRoot = process.cwd();
+  const outDir = path.resolve(sourceRoot, process.argv[1]);
+  const reqLocal = createRequire(path.join(sourceRoot, "package.json"));
+  const hostDir = process.env.HOST_APP_DIR || sourceRoot;
+  const reqHost = createRequire(path.join(hostDir, "package.json"));
+  const loadPkg = (name) => {
+    try { return reqLocal(name); } catch { return reqHost(name); }
+  };
+  const esbuild = loadPkg("esbuild");
+
+  const indexPath = path.join(sourceRoot, "index.html");
+  let html = fs.existsSync(indexPath)
+    ? fs.readFileSync(indexPath, "utf8")
+    : '<!doctype html><html><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1"></head><body><div id="root"></div><script type="module" src="/src/main.tsx"></script></body></html>';
+
+  const scriptTags = html.match(/<script\\b[^>]*>\\s*<\\/script>/gi) || [];
+  let matchedScriptTag = "";
+  let entryRel = "";
+  for (const tag of scriptTags) {
+    if (/type=["']module["']/i.test(tag)) {
+      const srcM = tag.match(/src=["']([^"']+)["']/i);
+      if (srcM && srcM[1]) {
+        matchedScriptTag = tag;
+        entryRel = srcM[1].replace(/^\\.?\\//, "");
+        break;
+      }
+    }
+  }
+  if (!entryRel || !fs.existsSync(path.join(sourceRoot, entryRel))) {
+    const fallbacks = ["src/main.tsx", "src/main.ts", "src/main.jsx", "src/main.js", "src/index.tsx", "src/index.jsx", "index.tsx"];
+    entryRel = fallbacks.find((f) => fs.existsSync(path.join(sourceRoot, f))) || "";
+  }
+  if (!entryRel) {
+    throw new Error("Could not find entry TypeScript/React file (e.g. src/main.tsx).");
+  }
+
+  fs.rmSync(outDir, { recursive: true, force: true });
+  fs.mkdirSync(path.join(outDir, "assets"), { recursive: true });
+
+  const publicDir = path.join(sourceRoot, "public");
+  if (fs.existsSync(publicDir)) {
+    fs.cpSync(publicDir, outDir, { recursive: true, force: true });
+  }
+
+  let builtCssRel = "";
+  const cssCandidates = ["src/index.css", "src/styles.css", "src/globals.css", "src/App.css", "index.css"]
+    .map((f) => path.join(sourceRoot, f))
+    .filter((f) => fs.existsSync(f));
+
+  if (cssCandidates.length > 0) {
+    const primaryCss = cssCandidates[0];
+    const rawCss = fs.readFileSync(primaryCss, "utf8");
+    const usesTailwind = rawCss.includes("tailwindcss") || rawCss.includes("@tailwind");
+    if (usesTailwind) {
+      try {
+        const { compile } = loadPkg("@tailwindcss/node");
+        const { Scanner } = loadPkg("@tailwindcss/oxide");
+        const compiled = await compile(rawCss, {
+          base: path.dirname(primaryCss),
+          onDependency: () => {},
+        });
+        const scanSources = [{ base: sourceRoot, pattern: "index.html", negated: false }];
+        if (fs.existsSync(path.join(sourceRoot, "src"))) {
+          scanSources.push({ base: path.join(sourceRoot, "src"), pattern: "**/*", negated: false });
+        }
+        const scanner = new Scanner({ sources: scanSources });
+        const builtCss = compiled.build(scanner.scan());
+        fs.writeFileSync(path.join(outDir, "assets", "app.css"), builtCss, "utf8");
+        builtCssRel = "./assets/app.css";
+      } catch {
+        await esbuild.build({
+          entryPoints: [primaryCss],
+          bundle: true,
+          minify: true,
+          outfile: path.join(outDir, "assets", "app.css"),
+          logLevel: "silent",
+        });
+        if (fs.existsSync(path.join(outDir, "assets", "app.css"))) {
+          builtCssRel = "./assets/app.css";
+        }
+      }
+    } else {
+      await esbuild.build({
+        entryPoints: [primaryCss],
+        bundle: true,
+        minify: true,
+        outfile: path.join(outDir, "assets", "app.css"),
+        logLevel: "silent",
+      });
+      if (fs.existsSync(path.join(outDir, "assets", "app.css"))) {
+        builtCssRel = "./assets/app.css";
+      }
+    }
+  }
+
+  const defineEnv = {
+    "process.env.NODE_ENV": '"production"',
+    "process.env.GEMINI_API_KEY": JSON.stringify(process.env.GEMINI_API_KEY || ""),
+    "import.meta.env": JSON.stringify({
+      MODE: "production",
+      DEV: false,
+      PROD: true,
+      SSR: false,
+      BASE_URL: "./",
+    }),
+    "import.meta.env.MODE": '"production"',
+    "import.meta.env.DEV": "false",
+    "import.meta.env.PROD": "true",
+    "import.meta.env.SSR": "false",
+    "import.meta.env.BASE_URL": '"./"',
+  };
+
+  const result = await esbuild.build({
+    entryPoints: [path.join(sourceRoot, entryRel)],
+    bundle: true,
+    outdir: path.join(outDir, "assets"),
+    entryNames: "[name]-[hash]",
+    chunkNames: "[name]-[hash]",
+    assetNames: "[name]-[hash]",
+    format: "esm",
+    splitting: true,
+    minify: true,
+    metafile: true,
+    jsx: "automatic",
+    define: defineEnv,
+    loader: {
+      ".png": "file",
+      ".jpg": "file",
+      ".jpeg": "file",
+      ".svg": "file",
+      ".webp": "file",
+      ".gif": "file",
+      ".woff": "file",
+      ".woff2": "file",
+      ".ttf": "file",
+      ".json": "json",
+    },
+    plugins: [
+      {
+        name: "apk-zip-fast-bundler",
+        setup(build) {
+          build.onResolve({ filter: /^virtual:pwa-register/ }, () => ({
+            path: "virtual-pwa-register",
+            namespace: "pwa-shim",
+          }));
+          build.onLoad({ filter: /.*/, namespace: "pwa-shim" }, () => ({
+            contents: "export function registerSW() { return function updateSW() {}; }",
+            loader: "js",
+          }));
+          build.onResolve({ filter: /^@\\// }, (args) => {
+            const sub = args.path.slice(2);
+            const rootCandidate = path.resolve(sourceRoot, sub);
+            if (
+              fs.existsSync(rootCandidate) ||
+              fs.existsSync(rootCandidate + ".ts") ||
+              fs.existsSync(rootCandidate + ".tsx") ||
+              fs.existsSync(rootCandidate + ".js") ||
+              fs.existsSync(rootCandidate + ".jsx")
+            ) {
+              return { path: rootCandidate };
+            }
+            const srcCandidate = path.resolve(sourceRoot, "src", sub);
+            return { path: fs.existsSync(srcCandidate) ? srcCandidate : rootCandidate };
+          });
+          if (builtCssRel) {
+            build.onResolve({ filter: /\\.css$/ }, () => ({
+              path: "bundled-css-noop",
+              namespace: "css-skip",
+            }));
+            build.onLoad({ filter: /.*/, namespace: "css-skip" }, () => ({
+              contents: "",
+              loader: "js",
+            }));
+          }
+        },
+      },
+    ],
+  });
+
+  let entryJsRel = "";
+  const outputs = result.metafile?.outputs || {};
+  for (const [outKey, meta] of Object.entries(outputs)) {
+    if (meta && meta.entryPoint && outKey.endsWith(".js")) {
+      entryJsRel = "./" + path.relative(outDir, path.resolve(sourceRoot, outKey)).replace(/\\\\/g, "/");
+      break;
+    }
+  }
+  if (!entryJsRel) {
+    throw new Error("Bundler did not emit an entry JS file.");
+  }
+
+  let outHtml = html;
+  if (matchedScriptTag) {
+    outHtml = outHtml.replace(matchedScriptTag, '<script type="module" src="' + entryJsRel + '"></script>');
+  } else {
+    outHtml = outHtml.replace(/<\\/body>/i, '  <script type="module" src="' + entryJsRel + '"></script>\\n</body>');
+  }
+  if (builtCssRel) {
+    outHtml = outHtml.replace(/<\\/head>/i, '  <link rel="stylesheet" href="' + builtCssRel + '" />\\n</head>');
+  }
+
+  fs.writeFileSync(path.join(outDir, "index.html"), outHtml, "utf8");
+  console.log(JSON.stringify({ ok: true, entryJsRel, builtCssRel }));
+})().catch((err) => {
+  console.error(err?.stack || err?.message || String(err));
+  process.exit(1);
+});
+`.trim();
+}
+
 async function compileAndHostSourceZip(
   job: ZipUploadBuildJobState,
   stageDir: string,
@@ -1330,10 +1574,10 @@ async function compileAndHostSourceZip(
   const rootNmPath = path.join(process.cwd(), "node_modules");
   const progressPulse = setInterval(() => {
     if (job.status !== "building") return;
-    if (job.progress < 84) {
-      job.progress = Math.min(84, job.progress + 3);
+    if (job.progress < 88) {
+      job.progress = Math.min(88, job.progress + 5);
     }
-  }, 900);
+  }, 550);
 
   try {
     const pkgJsonPath = path.join(sourceRoot, "package.json");
@@ -1347,16 +1591,16 @@ async function compileAndHostSourceZip(
     if (!fs.existsSync(nmPath)) {
       if (missingPkgs.length === 0 && fs.existsSync(rootNmPath)) {
         fs.symlinkSync(rootNmPath, nmPath, "dir");
-        job.progress = 38;
+        job.progress = 45;
         job.logs.push("Linked shared runtime dependencies instantly.");
       } else {
-        job.progress = 30;
+        job.progress = 34;
         job.logs.push(`Installing ${missingPkgs.length} project package(s) cleanly...`);
         await execFile("npm", ["install", "--no-audit", "--no-fund", "--prefer-offline", "--loglevel=error"], {
           cwd: sourceRoot,
           timeout: 120000,
         });
-        job.progress = 52;
+        job.progress = 58;
         job.logs.push("Dependencies installed.");
       }
     }
@@ -1364,7 +1608,11 @@ async function compileAndHostSourceZip(
     const aistudioShots = path.join(sourceRoot, "public", "assets", "aistudio");
     if (fs.existsSync(aistudioShots)) {
       try {
-        fs.rmSync(aistudioShots, { recursive: true, force: true });
+        for (const f of fs.readdirSync(aistudioShots)) {
+          if (/^Screenshot_/i.test(f)) {
+            fs.rmSync(path.join(aistudioShots, f), { recursive: true, force: true });
+          }
+        }
       } catch {
         // non-fatal
       }
@@ -1372,27 +1620,47 @@ async function compileAndHostSourceZip(
 
     const outDirName = "dist_apk_build";
     const outDirPath = path.join(sourceRoot, outDirName);
-    const viteBinLocal = path.join(nmPath, "vite", "bin", "vite.js");
-    const viteBinRoot = path.join(rootNmPath, "vite", "bin", "vite.js");
+    const esbuildAvailable =
+      fs.existsSync(path.join(nmPath, "esbuild")) || fs.existsSync(path.join(rootNmPath, "esbuild"));
 
-    job.progress = Math.max(job.progress, 56);
-    job.logs.push("Compiling TypeScript & React bundle (vite build)...");
+    job.progress = Math.max(job.progress, 62);
+    job.logs.push("Compiling TypeScript & React bundle (fast low-RAM compiler)...");
 
-    if (fs.existsSync(viteBinLocal) || fs.existsSync(viteBinRoot)) {
-      const bin = fs.existsSync(viteBinLocal) ? viteBinLocal : viteBinRoot;
-      await execFile("node", [bin, "build", "--base=./", "--outDir", outDirName], {
-        cwd: sourceRoot,
-        env: { ...process.env, NODE_ENV: "production" },
-        timeout: 120000,
-      });
-    } else if (pkg?.scripts?.build) {
-      await execFile("npm", ["run", "build"], {
-        cwd: sourceRoot,
-        env: { ...process.env, NODE_ENV: "production" },
-        timeout: 120000,
-      });
-    } else {
-      throw new Error("No Vite or build script found inside package.json.");
+    let compiledWithEsbuild = false;
+    if (esbuildAvailable) {
+      try {
+        const runnerScript = buildLightweightEsbuildRunnerScript();
+        await execFile("node", ["--max-old-space-size=224", "-e", runnerScript, outDirName], {
+          cwd: sourceRoot,
+          env: { ...process.env, NODE_ENV: "production", HOST_APP_DIR: process.cwd() },
+          timeout: 60000,
+        });
+        compiledWithEsbuild = fs.existsSync(path.join(outDirPath, "index.html"));
+      } catch (fastErr: any) {
+        console.warn("[ApkConverter] Fast esbuild ZIP build fallback triggered:", fastErr?.stderr || fastErr?.message);
+      }
+    }
+
+    if (!compiledWithEsbuild) {
+      const viteBinLocal = path.join(nmPath, "vite", "bin", "vite.js");
+      const viteBinRoot = path.join(rootNmPath, "vite", "bin", "vite.js");
+      job.logs.push("Running standard Vite/build script...");
+      if (fs.existsSync(viteBinLocal) || fs.existsSync(viteBinRoot)) {
+        const bin = fs.existsSync(viteBinLocal) ? viteBinLocal : viteBinRoot;
+        await execFile("node", ["--max-old-space-size=256", bin, "build", "--base=./", "--outDir", outDirName], {
+          cwd: sourceRoot,
+          env: { ...process.env, NODE_ENV: "production" },
+          timeout: 120000,
+        });
+      } else if (pkg?.scripts?.build) {
+        await execFile("npm", ["run", "build"], {
+          cwd: sourceRoot,
+          env: { ...process.env, NODE_ENV: "production", NODE_OPTIONS: "--max-old-space-size=256" },
+          timeout: 120000,
+        });
+      } else {
+        throw new Error("No esbuild, Vite, or build script found inside package.json.");
+      }
     }
 
     let builtWebDir = outDirPath;
@@ -1407,10 +1675,10 @@ async function compileAndHostSourceZip(
     }
 
     if (!fs.existsSync(path.join(builtWebDir, "index.html"))) {
-      throw new Error("Project compiled but did not generate dist/index.html.");
+      throw new Error("Project compiled but did not generate index.html.");
     }
 
-    job.progress = 90;
+    job.progress = 92;
     job.logs.push("Packaging compiled bundle, manifest & direct permissions...");
 
     const { config, uploadInfo } = finalizeExtractedWebRoot(job.zipId, builtWebDir, job.fileName, detectedOrigin);
