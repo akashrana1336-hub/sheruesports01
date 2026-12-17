@@ -179,6 +179,7 @@ const Leaderboard = lazyWithRetry(() => import('./pages/Leaderboard'));
 const MatchDetails = lazyWithRetry(() => import('./pages/MatchDetails'));
 const GiftCardPage = lazyWithRetry(() => import('./pages/GiftCard'));
 const RulesPage = lazyWithRetry(() => import('./pages/Rules'));
+const DownloadAppPage = lazyWithRetry(() => import('./pages/DownloadApp'));
 
 const DEFAULT_USER_DATA = {
   wallet: {
@@ -1208,12 +1209,15 @@ export default function App() {
     handleLogout,
   };
 
+  const isDownloadSite = location.pathname.startsWith('/download');
+
   const showChrome =
     isLoggedIn &&
     !isUserBlocked &&
     !isUnderMaintenance &&
     !['/login', '/signup'].includes(location.pathname) &&
-    !location.pathname.startsWith('/invite/');
+    !location.pathname.startsWith('/invite/') &&
+    !isDownloadSite;
   const showHeader =
     showChrome &&
     ![
@@ -1258,7 +1262,7 @@ export default function App() {
       </AnimatePresence>
       <ScrollToTop />
       <OfflineIndicator />
-      {isLoggedIn && resolvedUser && !isUserBlocked && !isUnderMaintenance && (
+      {isLoggedIn && resolvedUser && !isUserBlocked && !isUnderMaintenance && !isDownloadSite && (
         <>
           <GlobalNotificationListener 
             user={resolvedUser} 
@@ -1288,7 +1292,13 @@ export default function App() {
       )}
       {showHeader && !loading && <Header user={resolvedUser!} onPageChange={handlePageChange} />}
       
-      <main className="mx-auto max-w-lg min-h-screen bg-background overflow-x-hidden">
+      <main
+        className={
+          isDownloadSite
+            ? 'w-full min-h-screen bg-[#07080d] overflow-x-hidden'
+            : 'mx-auto max-w-lg min-h-screen bg-background overflow-x-hidden'
+        }
+      >
         <RouteErrorBoundary>
           <Suspense fallback={routeFallback}>
             <Routes location={location}>
@@ -1296,6 +1306,8 @@ export default function App() {
             <Route path="/login" element={<Auth onLogin={handleLogin} externalError={authBlockedMessage} />} />
             <Route path="/signup" element={<Auth onLogin={handleLogin} externalError={authBlockedMessage} />} />
             <Route path="/invite/:refCode" element={<InviteRedirect isLoggedIn={isLoggedIn} />} />
+            <Route path="/download" element={<DownloadAppPage />} />
+            <Route path="/download/:refCode" element={<DownloadAppPage />} />
               
               <Route path="/home" element={
                 <ProtectedRoute {...guardProps}>

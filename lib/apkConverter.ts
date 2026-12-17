@@ -45,6 +45,23 @@ export interface ApkBuildArtifactInfo {
   appUrl: string;
 }
 
+export interface ApkPublishedRelease {
+  isPublished: boolean;
+  appName: string;
+  shortName: string;
+  packageId: string;
+  versionName: string;
+  versionCode: number;
+  apkFileName?: string;
+  apkDownloadUrl: string;
+  externalApkUrl?: string;
+  apkSizeBytes?: number;
+  iconUrl: string;
+  releaseNotes?: string;
+  sha256Fingerprint?: string;
+  publishedAt: number;
+}
+
 export interface ApkConverterConfig {
   appName: string;
   shortName: string;
@@ -72,6 +89,10 @@ export interface ApkConverterConfig {
   splashFadeMs: number;
   signingMode: "auto" | "reuse" | "unsigned";
   sha256Fingerprint: string;
+  autoPublishToUsers: boolean;
+  externalApkUrl: string;
+  releaseNotes: string;
+  publishedRelease: ApkPublishedRelease | null;
   updatedAt: number;
   lastBuild: ApkBuildArtifactInfo | null;
 }
@@ -167,7 +188,7 @@ export function getDefaultApkConverterConfig(detectedOrigin?: string): ApkConver
     sourceType: "url",
     uploadedZip: null,
     appUrl: resolveDefaultLiveUrl(detectedOrigin),
-    engine: "webview",
+    engine: "twa_customtabs",
     display: "standalone",
     orientation: "default",
     themeColor: "#07080d",
@@ -184,6 +205,10 @@ export function getDefaultApkConverterConfig(detectedOrigin?: string): ApkConver
     splashFadeMs: 250,
     signingMode: "auto",
     sha256Fingerprint: "",
+    autoPublishToUsers: true,
+    externalApkUrl: "",
+    releaseNotes: "Full-screen native Android tournament experience with instant notifications and direct UPI rewards.",
+    publishedRelease: null,
     updatedAt: Date.now(),
     lastBuild: null,
   };
@@ -293,6 +318,186 @@ export function discoverLatestConvertedApk(cfg: ApkConverterConfig): ApkBuildArt
   } catch {
     return null;
   }
+}
+
+export function buildPublishedReleaseFromConfig(
+  cfg: ApkConverterConfig,
+  overrides?: Partial<ApkPublishedRelease>
+): ApkPublishedRelease | null {
+  const extUrl = String(overrides?.externalApkUrl ?? cfg.externalApkUrl ?? "").trim();
+  const buildFile = overrides?.apkFileName || cfg.lastBuild?.apkFileName;
+  const resolvedDiskFile = buildFile ? resolveConvertedArtifactPath(buildFile) : null;
+  const hasDiskFile = Boolean(resolvedDiskFile && fs.existsSync(resolvedDiskFile));
+
+  if (!hasDiskFile && !extUrl) {
+    return null;
+  }
+
+  return {
+    isPublished: overrides?.isPublished ?? true,
+    appName: String(overrides?.appName || cfg.appName),
+    shortName: String(overrides?.shortName || cfg.shortName),
+    packageId: String(overrides?.packageId || cfg.packageId),
+    versionName: String(overrides?.versionName || cfg.lastBuild?.appVersion || cfg.versionName),
+    versionCode: Number(overrides?.versionCode || cfg.lastBuild?.versionCode || cfg.versionCode || 1),
+    apkFileName: hasDiskFile ? buildFile : undefined,
+    apkDownloadUrl: extUrl || "/api/public/download-apk",
+    externalApkUrl: extUrl || undefined,
+    apkSizeBytes: overrides?.apkSizeBytes ?? (hasDiskFile && resolvedDiskFile ? fs.statSync(resolvedDiskFile).size : cfg.lastBuild?.apkSizeBytes),
+    iconUrl: String(overrides?.iconUrl || cfg.iconUrl || "/app-icon-512.png"),
+    releaseNotes: String(overrides?.releaseNotes ?? cfg.releaseNotes ?? "").trim().slice(0, 400),
+    sha256Fingerprint: overrides?.sha256Fingerprint || cfg.sha256Fingerprint || cfg.lastBuild?.sha256Fingerprint || undefined,
+    publishedAt: Date.now(),
+  };
+}
+
+export async function publishOfficialApkRelease(
+  detectedOrigin?: string,
+  options?: {
+    publish?: boolean;
+    externalApkUrl?: string;
+    releaseNotes?: string;
+    versionName?: string;
+    versionCode?: number;
+  }
+): Promise<{ ok: true; config: ApkConverterConfig } | { ok: false; error: string }> {
+  const existing = loadApkConverterConfig(detectedOrigin);
+  const extUrl =
+    options?.externalApkUrl !== undefined
+      ? String(options.externalApkUrl).trim()
+      : String(existing.externalApkUrl || "").trim();
+
+  if (extUrl) {
+    const check = await validatePublicHttpsUrl(extUrl);
+    if ("error" in check) {
+      return { ok: false, error: `External APK URL invalid: ${check.error}` };
+    }
+  }
+
+  const nextNotes =
+    options?.releaseNotes !== undefined
+      ? String(options.releaseNotes).trim().slice(0, 400)
+      : existing.releaseNotes;
+
+  const nextVersionName =
+    options?.versionName && /^\d{1,4}\.\d{1,4}(\.\d{1,4})?(\.\d{1,4})?$/.test(options.versionName.trim())
+      ? options.versionName.trim()
+      : existing.versionName;
+  const nextVersionCode =
+    options?.versionCode && Number.isInteger(options.versionCode) && options.versionCode >= 1
+      ? options.versionCode
+      : existing.versionCode;
+
+  const shouldPublish = options?.publish !== false;
+  let updated: ApkConverterConfig = {
+    ...existing,
+    versionName: nextVersionName,
+    versionCode: nextVersionCode,
+    externalApkUrl: extUrl,
+    releaseNotes: nextNotes,
+  };
+
+  if (!shouldPublish) {
+    updated.publishedRelease = existing.publishedRelease
+      ? { ...existing.publishedRelease, isPublished: false }
+      : null;
+    return { ok: true, config: saveApkConverterConfig(updated) };
+  }
+
+  const release = buildPublishedReleaseFromConfig(updated, {
+    isPublished: true,
+    externalApkUrl: extUrl || undefined,
+    releaseNotes: nextNotes,
+    versionName: nextVersionName,
+    versionCode: nextVersionCode,
+  });
+
+  if (!release) {
+    return {
+      ok: false,
+      error: "Convert Website to APK first, upload a custom .apk file, or paste a direct HTTPS .apk link before publishing.",
+    };
+  }
+
+  updated.publishedRelease = release;
+  return { ok: true, config: saveApkConverterConfig(updated) };
+}
+
+export async function saveUploadedOfficialApk(
+  apkBuffer: Buffer,
+  originalFileName: string,
+  detectedOrigin?: string
+): Promise<{ ok: true; config: ApkConverterConfig; artifact: ApkBuildArtifactInfo } | { ok: false; error: string }> {
+  if (!Buffer.isBuffer(apkBuffer) || apkBuffer.length < 2048) {
+    return { ok: false, error: "Uploaded file is empty or too small to be a valid Android APK." };
+  }
+  if (
+    apkBuffer[0] !== 0x50 ||
+    apkBuffer[1] !== 0x4b ||
+    apkBuffer[2] !== 0x03 ||
+    apkBuffer[3] !== 0x04
+  ) {
+    return { ok: false, error: "Invalid file format. Please upload a valid Android .apk package." };
+  }
+
+  const existing = loadApkConverterConfig(detectedOrigin);
+  const buildsDir = getConvertedApksDir();
+  const slug =
+    existing.shortName
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, "-")
+      .replace(/^-+|-+$/g, "") || "sheruesports";
+  const safeVersion = existing.versionName.replace(/[^0-9.]/g, "") || "1.0.0";
+  const targetName = `${slug}-official-v${safeVersion}-code${existing.versionCode}-${crypto.randomBytes(2).toString("hex")}.apk`;
+  const targetPath = resolveConvertedArtifactPath(targetName);
+  if (!targetPath) {
+    return { ok: false, error: "Failed to resolve destination APK filename." };
+  }
+
+  fs.writeFileSync(targetPath, apkBuffer);
+  try {
+    const { stdout } = await execFile("unzip", ["-l", targetPath], { timeout: 15000 });
+    if (!stdout.includes("AndroidManifest.xml")) {
+      fs.unlinkSync(targetPath);
+      return { ok: false, error: "Uploaded archive is missing AndroidManifest.xml (not a valid installable APK)." };
+    }
+  } catch (err: any) {
+    try {
+      if (fs.existsSync(targetPath)) fs.unlinkSync(targetPath);
+    } catch {
+      // ignore cleanup error
+    }
+    return { ok: false, error: err?.message || "Could not verify uploaded APK archive." };
+  }
+
+  const statSize = fs.statSync(targetPath).size;
+  const artifact: ApkBuildArtifactInfo = {
+    buildId: `upload_${Date.now()}`,
+    apkFileName: targetName,
+    apkSizeBytes: statSize,
+    builtAt: Date.now(),
+    appVersion: existing.versionName,
+    versionCode: existing.versionCode,
+    packageId: existing.packageId,
+    engine: existing.engine,
+    sha256Fingerprint: existing.sha256Fingerprint || undefined,
+    appUrl: existing.appUrl,
+  };
+
+  const nextCfg: ApkConverterConfig = {
+    ...existing,
+    externalApkUrl: "",
+    lastBuild: artifact,
+  };
+  nextCfg.publishedRelease = buildPublishedReleaseFromConfig(nextCfg, {
+    isPublished: true,
+    apkFileName: targetName,
+    apkSizeBytes: statSize,
+    externalApkUrl: "",
+  });
+
+  const saved = saveApkConverterConfig(nextCfg);
+  return { ok: true, config: saved, artifact };
 }
 
 function isPrivateOrReservedIp(ip: string): boolean {
@@ -545,6 +750,16 @@ export function validateAndSanitizeApkInput(
   const sourceType: ApkSourceType =
     input?.sourceType === "uploaded_zip" && existing.uploadedZip?.zipId ? "uploaded_zip" : "url";
 
+  const externalApkUrlRaw = String(input?.externalApkUrl ?? existing.externalApkUrl ?? "").trim();
+  if (externalApkUrlRaw && !externalApkUrlRaw.startsWith("https://")) {
+    return { ok: false, error: "External Direct APK URL must start with https://" };
+  }
+  const autoPublishToUsers =
+    input?.autoPublishToUsers !== undefined
+      ? Boolean(input.autoPublishToUsers)
+      : existing.autoPublishToUsers !== false;
+  const releaseNotes = String(input?.releaseNotes ?? existing.releaseNotes ?? "").trim().slice(0, 400);
+
   const config: ApkConverterConfig = {
     appName,
     shortName,
@@ -575,6 +790,10 @@ export function validateAndSanitizeApkInput(
     splashFadeMs,
     signingMode,
     sha256Fingerprint: rawFp,
+    autoPublishToUsers,
+    externalApkUrl: externalApkUrlRaw,
+    releaseNotes,
+    publishedRelease: existing.publishedRelease || null,
     updatedAt: Date.now(),
     lastBuild: existing.lastBuild,
   };
@@ -1019,7 +1238,7 @@ export async function startApkConversionJob(
 
     const initialLogs = [
       `Target verified (${cfg.sourceType === "uploaded_zip" ? "Uploaded Project ZIP" : "Live URL"}): ${origin}${startPath.split("?")[0]}`,
-      `Packaging ${cfg.packageId} v${cfg.versionName} (Crash-Safe WebView Fallback + Standalone Mode)`,
+      `Packaging ${cfg.packageId} v${cfg.versionName} (Play-Ready Native Android TWA Shell + AssetLinks Verification)`,
       `Direct App Permissions: ${enabledPerms.length > 0 ? enabledPerms.join(", ") : "Standard Internet"}`,
     ];
     if (preflight.iconNote) {
@@ -1165,18 +1384,31 @@ async function finalizeCompletedApkBuild(job: ApkConvertJobState, accessToken: s
     };
 
     const currentCfg = loadApkConverterConfig();
-    saveApkConverterConfig({
+    const mergedCfg: ApkConverterConfig = {
       ...currentCfg,
       ...job.configSnapshot,
       sha256Fingerprint: extractedSha256 || currentCfg.sha256Fingerprint,
       lastBuild: result,
-    });
+    };
+    if (mergedCfg.autoPublishToUsers !== false) {
+      mergedCfg.publishedRelease = buildPublishedReleaseFromConfig(mergedCfg, {
+        isPublished: true,
+        apkFileName,
+        apkSizeBytes,
+        sha256Fingerprint: extractedSha256 || undefined,
+      });
+    }
+    saveApkConverterConfig(mergedCfg);
 
     job.result = result;
     job.status = "completed";
     job.progress = 100;
     job.finishedAt = Date.now();
-    job.logs.push(`APK ready (${(apkSizeBytes / (1024 * 1024)).toFixed(2)} MB): ${apkFileName}`);
+    job.logs.push(
+      `APK ready (${(apkSizeBytes / (1024 * 1024)).toFixed(2)} MB): ${apkFileName}${
+        mergedCfg.publishedRelease?.isPublished ? " · Auto-published to Official Download Portal" : ""
+      }`
+    );
   } catch (err: any) {
     job.status = "failed";
     job.progress = 100;

@@ -52,6 +52,8 @@ import {
   buildHostedZipManifestJson,
   invalidateVerifiedAdminCache,
   saveAndOptimizeApkIcon,
+  publishOfficialApkRelease,
+  saveUploadedOfficialApk,
 } from "./lib/apkConverter.js";
 
 dotenv.config();
@@ -1388,6 +1390,11 @@ async function startServer() {
                 iconUrl: saved.iconUrl,
                 themeColor: saved.themeColor,
                 backgroundColor: saved.backgroundColor,
+                versionName: saved.versionName,
+                versionCode: saved.versionCode,
+                externalApkUrl: saved.externalApkUrl || "",
+                releaseNotes: saved.releaseNotes || "",
+                publishedRelease: saved.publishedRelease || null,
                 sha256Fingerprint: saved.sha256Fingerprint || saved.lastBuild?.sha256Fingerprint || "",
                 updatedAt: FieldValue.serverTimestamp(),
               },
@@ -1631,15 +1638,22 @@ async function startServer() {
         return res.status(404).json({ success: false, error: "Conversion session not found or expired." });
       }
 
-      if (job.status === "completed" && job.result?.sha256Fingerprint && app) {
+      if (job.status === "completed" && app) {
         try {
+          const latestCfg = loadApkConverterConfig(getRequestOrigin(req));
           await getFirestore(app)
             .collection("appSettings")
             .doc("apk_converter_config")
             .set(
               {
-                packageId: job.result.packageId,
-                sha256Fingerprint: job.result.sha256Fingerprint,
+                packageId: job.result?.packageId || latestCfg.packageId,
+                appName: latestCfg.appName,
+                shortName: latestCfg.shortName,
+                iconUrl: latestCfg.iconUrl,
+                versionName: latestCfg.versionName,
+                versionCode: latestCfg.versionCode,
+                sha256Fingerprint: job.result?.sha256Fingerprint || latestCfg.sha256Fingerprint || "",
+                publishedRelease: latestCfg.publishedRelease || null,
                 updatedAt: FieldValue.serverTimestamp(),
               },
               { merge: true }
@@ -1656,6 +1670,7 @@ async function startServer() {
         progress: job.progress,
         logs: job.logs,
         error: job.error || null,
+        config: job.status === "completed" ? loadApkConverterConfig(getRequestOrigin(req)) : null,
         result: job.result
           ? {
               ...job.result,
@@ -1670,6 +1685,138 @@ async function startServer() {
       return res.status(500).json({ success: false, error: err?.message || "Failed to check APK conversion status." });
     }
   });
+
+  serverApp.post("/api/apk-converter/publish", async (req, res) => {
+    try {
+      const adminCaller = await verifyCallerAdmin(
+        req.headers.authorization,
+        app,
+        firebaseConfig.apiKey || ""
+      );
+      if (!adminCaller) {
+        return res.status(401).json({ success: false, error: "Admin authentication required." });
+      }
+
+      const published = await publishOfficialApkRelease(getRequestOrigin(req), {
+        publish: req.body?.publish !== false,
+        externalApkUrl: req.body?.externalApkUrl,
+        releaseNotes: req.body?.releaseNotes,
+        versionName: req.body?.versionName,
+        versionCode: req.body?.versionCode ? Number(req.body.versionCode) : undefined,
+      });
+      if ("error" in published) {
+        return res.status(400).json({ success: false, error: published.error });
+      }
+
+      const saved = published.config;
+      if (app) {
+        try {
+          await getFirestore(app)
+            .collection("appSettings")
+            .doc("apk_converter_config")
+            .set(
+              {
+                packageId: saved.packageId,
+                appName: saved.appName,
+                shortName: saved.shortName,
+                iconUrl: saved.iconUrl,
+                versionName: saved.versionName,
+                versionCode: saved.versionCode,
+                externalApkUrl: saved.externalApkUrl || "",
+                releaseNotes: saved.releaseNotes || "",
+                publishedRelease: saved.publishedRelease || null,
+                sha256Fingerprint: saved.sha256Fingerprint || "",
+                updatedAt: FieldValue.serverTimestamp(),
+              },
+              { merge: true }
+            );
+        } catch {
+          // Non-fatal Firestore mirror
+        }
+      }
+
+      return res.json({
+        success: true,
+        config: saved,
+        hasSavedKeystore: hasSavedApkKeystore(),
+      });
+    } catch (err: any) {
+      return res.status(500).json({ success: false, error: err?.message || "Failed to publish official APK." });
+    }
+  });
+
+  serverApp.post(
+    "/api/apk-converter/upload-apk",
+    express.raw({
+      type: ["application/vnd.android.package-archive", "application/octet-stream", "application/zip"],
+      limit: "85mb",
+    }),
+    async (req, res) => {
+      try {
+        const adminCaller = await verifyCallerAdmin(
+          req.headers.authorization,
+          app,
+          firebaseConfig.apiKey || ""
+        );
+        if (!adminCaller) {
+          return res.status(401).json({ success: false, error: "Admin authentication required." });
+        }
+
+        if (!Buffer.isBuffer(req.body)) {
+          return res.status(400).json({ success: false, error: "Please select a valid .apk file." });
+        }
+
+        const rawName = String(req.headers["x-apk-filename"] || "SheruEsports.apk");
+        let fileName = "SheruEsports.apk";
+        try {
+          fileName = decodeURIComponent(rawName);
+        } catch {
+          fileName = rawName;
+        }
+
+        const savedRes = await saveUploadedOfficialApk(req.body, fileName, getRequestOrigin(req));
+        if ("error" in savedRes) {
+          return res.status(400).json({ success: false, error: savedRes.error });
+        }
+
+        const saved = savedRes.config;
+        if (app) {
+          try {
+            await getFirestore(app)
+              .collection("appSettings")
+              .doc("apk_converter_config")
+              .set(
+                {
+                  packageId: saved.packageId,
+                  appName: saved.appName,
+                  shortName: saved.shortName,
+                  iconUrl: saved.iconUrl,
+                  versionName: saved.versionName,
+                  versionCode: saved.versionCode,
+                  externalApkUrl: "",
+                  releaseNotes: saved.releaseNotes || "",
+                  publishedRelease: saved.publishedRelease || null,
+                  sha256Fingerprint: saved.sha256Fingerprint || "",
+                  updatedAt: FieldValue.serverTimestamp(),
+                },
+                { merge: true }
+              );
+          } catch {
+            // Non-fatal Firestore mirror
+          }
+        }
+
+        return res.json({
+          success: true,
+          config: saved,
+          artifact: savedRes.artifact,
+          hasSavedKeystore: hasSavedApkKeystore(),
+        });
+      } catch (err: any) {
+        return res.status(500).json({ success: false, error: err?.message || "Failed to upload APK file." });
+      }
+    }
+  );
 
   serverApp.post("/api/apk-converter/android-project", async (req, res) => {
     try {
@@ -1720,6 +1867,102 @@ async function startServer() {
     res.setHeader("X-Content-Type-Options", "nosniff");
     res.setHeader("Cache-Control", "no-store");
     return res.sendFile(safePath);
+  });
+
+  serverApp.get("/api/public/apk-release", async (req, res) => {
+    try {
+      const cfg = loadApkConverterConfig(getRequestOrigin(req));
+      let remoteDoc: any = null;
+      if (!cfg.publishedRelease?.isPublished || (!cfg.publishedRelease?.externalApkUrl && !cfg.lastBuild?.apkFileName)) {
+        try {
+          const snap = await getDoc(doc(frontendFirestore, "appSettings", "apk_converter_config"));
+          if (snap.exists()) remoteDoc = snap.data();
+        } catch {
+          // Non-fatal Firestore read
+        }
+      }
+
+      const rel = cfg.publishedRelease || remoteDoc?.publishedRelease || null;
+      const diskFile =
+        (rel?.apkFileName && resolveConvertedArtifactPath(rel.apkFileName)) ||
+        (cfg.lastBuild?.apkFileName && resolveConvertedArtifactPath(cfg.lastBuild.apkFileName)) ||
+        null;
+      const hasDiskFile = Boolean(diskFile && fs.existsSync(diskFile));
+      const externalUrl = String(rel?.externalApkUrl || cfg.externalApkUrl || remoteDoc?.externalApkUrl || "").trim();
+      const isPublished = rel ? rel.isPublished !== false : Boolean(hasDiskFile || externalUrl);
+      const available = Boolean(isPublished && (hasDiskFile || externalUrl));
+
+      return res.json({
+        success: true,
+        available,
+        isPublished,
+        hasDiskFile,
+        appName: rel?.appName || remoteDoc?.appName || cfg.appName,
+        shortName: rel?.shortName || remoteDoc?.shortName || cfg.shortName,
+        packageId: rel?.packageId || remoteDoc?.packageId || cfg.packageId,
+        versionName: rel?.versionName || cfg.lastBuild?.appVersion || remoteDoc?.versionName || cfg.versionName,
+        versionCode: Number(rel?.versionCode || cfg.lastBuild?.versionCode || remoteDoc?.versionCode || cfg.versionCode || 1),
+        apkSizeBytes:
+          hasDiskFile && diskFile
+            ? fs.statSync(diskFile).size
+            : Number(rel?.apkSizeBytes || cfg.lastBuild?.apkSizeBytes || 0),
+        iconUrl: rel?.iconUrl || remoteDoc?.iconUrl || cfg.iconUrl || "/app-icon-512.png",
+        downloadUrl: externalUrl || (hasDiskFile ? "/api/public/download-apk" : ""),
+        externalApkUrl: externalUrl,
+        releaseNotes: rel?.releaseNotes || remoteDoc?.releaseNotes || cfg.releaseNotes || "",
+        sha256Fingerprint: rel?.sha256Fingerprint || remoteDoc?.sha256Fingerprint || cfg.sha256Fingerprint || "",
+        publishedAt: Number(rel?.publishedAt || cfg.lastBuild?.builtAt || cfg.updatedAt || Date.now()),
+      });
+    } catch (err: any) {
+      return res.status(500).json({ success: false, error: err?.message || "Failed to fetch official APK release." });
+    }
+  });
+
+  serverApp.get("/api/public/download-apk", async (req, res) => {
+    try {
+      const cfg = loadApkConverterConfig(getRequestOrigin(req));
+      let remoteDoc: any = null;
+      if (!cfg.publishedRelease?.externalApkUrl && !cfg.externalApkUrl) {
+        try {
+          const snap = await getDoc(doc(frontendFirestore, "appSettings", "apk_converter_config"));
+          if (snap.exists()) remoteDoc = snap.data();
+        } catch {
+          // Ignore fallback errors
+        }
+      }
+
+      const rel = cfg.publishedRelease || remoteDoc?.publishedRelease || null;
+      if (rel && rel.isPublished === false) {
+        return res.status(404).json({ success: false, error: "Official APK download is currently paused by Admin." });
+      }
+
+      const candidateName = rel?.apkFileName || cfg.lastBuild?.apkFileName || "";
+      const diskPath = candidateName ? resolveConvertedArtifactPath(candidateName) : null;
+      if (diskPath && fs.existsSync(diskPath)) {
+        const slug =
+          (rel?.shortName || cfg.shortName || "SheruEsports")
+            .replace(/[^a-zA-Z0-9_-]+/g, "") || "SheruEsports";
+        const ver = String(rel?.versionName || cfg.versionName || "1.0.0").replace(/[^0-9.]/g, "");
+        const friendlyFileName = `${slug}-v${ver}.apk`;
+        res.setHeader("Content-Type", "application/vnd.android.package-archive");
+        res.setHeader("Content-Disposition", `attachment; filename="${friendlyFileName}"`);
+        res.setHeader("X-Content-Type-Options", "nosniff");
+        res.setHeader("Cache-Control", "no-store");
+        return res.sendFile(diskPath);
+      }
+
+      const externalUrl = String(rel?.externalApkUrl || cfg.externalApkUrl || remoteDoc?.externalApkUrl || "").trim();
+      if (externalUrl && externalUrl.startsWith("https://")) {
+        return res.redirect(302, externalUrl);
+      }
+
+      return res.status(404).json({
+        success: false,
+        error: "Official APK file is not built or uploaded yet. Please ask Admin to convert & push the APK.",
+      });
+    } catch (err: any) {
+      return res.status(500).json({ success: false, error: err?.message || "Failed to serve official APK." });
+    }
   });
 
   // API Catch-all for undefined routes

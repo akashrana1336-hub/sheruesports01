@@ -35,7 +35,7 @@ interface ReferralPageProps {
 
 export default function ReferralPage({ user, onPageChange }: ReferralPageProps) {
   const { appName } = useBranding();
-  const [copiedType, setCopiedType] = useState<'code' | 'link' | null>(null);
+  const [copiedType, setCopiedType] = useState<'code' | 'link' | 'web' | null>(null);
   const [appSettings, setAppSettings] = useState<any>(null);
   const [referredUsers, setReferredUsers] = useState<ReferredUserEntry[]>([]);
 
@@ -106,9 +106,10 @@ export default function ReferralPage({ user, onPageChange }: ReferralPageProps) 
     rawConfiguredBase.includes('ais-pre') ||
     rawConfiguredBase.includes('localhost');
   const shareOrigin = isStalePreviewUrl ? window.location.origin : rawConfiguredBase;
-  const referralLink = `${shareOrigin}/invite/${encodeURIComponent(referralCode)}`;
+  const referralLink = `${shareOrigin}/download/${encodeURIComponent(referralCode)}`;
+  const webInviteLink = `${shareOrigin}/invite/${encodeURIComponent(referralCode)}`;
 
-  const handleCopy = (text: string, kind: 'code' | 'link') => {
+  const handleCopy = (text: string, kind: 'code' | 'link' | 'web') => {
     navigator.clipboard.writeText(text);
     setCopiedType(kind);
     setTimeout(() => setCopiedType(null), 2000);
@@ -237,8 +238,8 @@ export default function ReferralPage({ user, onPageChange }: ReferralPageProps) 
             </button>
           </div>
 
-          {/* Clean Unique Invite Link */}
-          <div className="bg-black/35 border border-white/10 rounded-xl p-2.5 flex items-center justify-between gap-2">
+          {/* Direct APK Download + Invite Link */}
+          <div className="bg-black/35 border border-white/10 rounded-xl p-2.5 flex items-center justify-between gap-2 mb-2">
             <div className="min-w-0 flex items-center gap-2">
               <LinkIcon size={14} className="text-amber-300 shrink-0" />
               <div className="min-w-0">
@@ -246,7 +247,7 @@ export default function ReferralPage({ user, onPageChange }: ReferralPageProps) 
                   {referralLink}
                 </span>
                 <span className="text-[9px] text-purple-200/80 block">
-                  Opens signup directly with your invite bonus auto-applied
+                  Direct Official APK Download Site with your invite bonus auto-applied
                 </span>
               </div>
             </div>
@@ -256,7 +257,27 @@ export default function ReferralPage({ user, onPageChange }: ReferralPageProps) 
               className="px-3 py-1.5 bg-amber-400 text-black rounded-lg text-[10px] font-black uppercase tracking-wider flex items-center gap-1 active:scale-95 transition-transform shrink-0"
             >
               {copiedType === 'link' ? <CheckCircle2 size={13} /> : <Copy size={13} />}
-              <span>{copiedType === 'link' ? 'Copied' : 'Link'}</span>
+              <span>{copiedType === 'link' ? 'Copied' : 'APK Link'}</span>
+            </button>
+          </div>
+
+          {/* Secondary Web Signup Link */}
+          <div className="bg-black/25 border border-white/10 rounded-xl p-2.5 flex items-center justify-between gap-2">
+            <div className="min-w-0">
+              <span className="text-[10px] font-semibold text-zinc-300 truncate block">
+                {webInviteLink}
+              </span>
+              <span className="text-[9px] text-zinc-400 block">
+                Direct Web Signup Link
+              </span>
+            </div>
+            <button
+              type="button"
+              onClick={() => handleCopy(webInviteLink, 'web')}
+              className="px-2.5 py-1.5 bg-white/10 hover:bg-white/15 text-white rounded-lg text-[10px] font-bold uppercase tracking-wider flex items-center gap-1 active:scale-95 transition-transform shrink-0"
+            >
+              {copiedType === 'web' ? <CheckCircle2 size={12} /> : <Copy size={12} />}
+              <span>{copiedType === 'web' ? 'Copied' : 'Web'}</span>
             </button>
           </div>
         </motion.div>

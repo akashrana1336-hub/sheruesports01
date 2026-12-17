@@ -147,8 +147,31 @@
             "enableLocation": { "type": "boolean" },
             "promptPermissionsOnLaunch": { "type": "boolean" },
             "publishToUsers": { "type": "boolean" },
+            "autoPublishToUsers": { "type": "boolean" },
             "hostedApkUrl": { "type": "string" },
+            "externalApkUrl": { "type": "string" },
+            "releaseNotes": { "type": "string" },
+            "iconUrl": { "type": "string" },
             "sha256Fingerprint": { "type": "string" },
+            "publishedRelease": {
+              "type": "object",
+              "properties": {
+                "isPublished": { "type": "boolean" },
+                "appName": { "type": "string" },
+                "shortName": { "type": "string" },
+                "packageId": { "type": "string" },
+                "versionName": { "type": "string" },
+                "versionCode": { "type": "number" },
+                "apkFileName": { "type": "string" },
+                "apkDownloadUrl": { "type": "string" },
+                "externalApkUrl": { "type": "string" },
+                "apkSizeBytes": { "type": "number" },
+                "iconUrl": { "type": "string" },
+                "releaseNotes": { "type": "string" },
+                "sha256Fingerprint": { "type": "string" },
+                "publishedAt": { "type": "number" }
+              }
+            },
             "updatedAt": { "type": "number" }
           }
         },

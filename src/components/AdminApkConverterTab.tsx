@@ -19,6 +19,7 @@ import {
   RefreshCw,
   RotateCcw,
   Save,
+  Send,
   ShieldCheck,
   Smartphone,
   Sparkles,
@@ -65,6 +66,22 @@ interface ApkBuildArtifactInfo {
   aabDownloadUrl?: string | null;
 }
 
+interface ApkPublishedRelease {
+  isPublished: boolean;
+  appName: string;
+  packageId: string;
+  versionName: string;
+  versionCode: number;
+  apkFileName: string;
+  apkSizeBytes: number;
+  downloadUrl: string;
+  externalApkUrl?: string;
+  releaseNotes?: string;
+  iconUrl?: string;
+  engine: ApkEngineMode;
+  publishedAt: number;
+}
+
 interface ApkConverterConfig {
   appName: string;
   shortName: string;
@@ -92,8 +109,12 @@ interface ApkConverterConfig {
   splashFadeMs: number;
   signingMode: SigningMode;
   sha256Fingerprint: string;
+  autoPublishToUsers: boolean;
+  externalApkUrl: string;
+  releaseNotes: string;
   updatedAt: number;
   lastBuild: ApkBuildArtifactInfo | null;
+  publishedRelease: ApkPublishedRelease | null;
 }
 
 const SHARED_LIVE_FALLBACK_URL =
@@ -110,7 +131,7 @@ const DEFAULT_CONFIG: ApkConverterConfig = {
   sourceType: 'url',
   uploadedZip: null,
   appUrl: SHARED_LIVE_FALLBACK_URL,
-  engine: 'webview',
+  engine: 'twa_customtabs',
   display: 'standalone',
   orientation: 'default',
   themeColor: '#07080d',
@@ -127,8 +148,13 @@ const DEFAULT_CONFIG: ApkConverterConfig = {
   splashFadeMs: 250,
   signingMode: 'auto',
   sha256Fingerprint: '',
+  autoPublishToUsers: true,
+  externalApkUrl: '',
+  releaseNotes:
+    'Official native Android release with instant room updates and secure wallet access.',
   updatedAt: Date.now(),
   lastBuild: null,
+  publishedRelease: null,
 };
 
 function formatMb(bytes: number): string {
@@ -195,9 +221,14 @@ export default function AdminApkConverterTab() {
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [successMsg, setSuccessMsg] = useState<string | null>(null);
   const [copiedSha, setCopiedSha] = useState(false);
+  const [publishingApk, setPublishingApk] = useState(false);
+  const [uploadingReleaseApk, setUploadingReleaseApk] = useState(false);
+  const [releaseApkUploadPct, setReleaseApkUploadPct] = useState(0);
+  const [copiedDownloadSite, setCopiedDownloadSite] = useState(false);
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const zipInputRef = useRef<HTMLInputElement | null>(null);
+  const releaseApkInputRef = useRef<HTMLInputElement | null>(null);
   const pollTimerRef = useRef<number | null>(null);
   const zipPollTimerRef = useRef<number | null>(null);
   const elapsedTimerRef = useRef<number | null>(null);
@@ -255,6 +286,10 @@ export default function AdminApkConverterTab() {
           enableStorage: cfg.enableStorage,
           enableLocation: cfg.enableLocation,
           promptPermissionsOnLaunch: cfg.promptPermissionsOnLaunch,
+          autoPublishToUsers: cfg.autoPublishToUsers !== false,
+          externalApkUrl: cfg.externalApkUrl || '',
+          releaseNotes: cfg.releaseNotes || '',
+          publishedRelease: cfg.publishedRelease || null,
           updatedAt: serverTimestamp(),
         },
         { merge: true }
@@ -642,14 +677,20 @@ export default function AdminApkConverterTab() {
             setProgress(100);
             setConverting(false);
             setBuildStatusLabel('APK ready');
-            const updatedCfg: ApkConverterConfig = {
-              ...config,
-              sha256Fingerprint: statusData.result.sha256Fingerprint || config.sha256Fingerprint,
-              lastBuild: statusData.result,
-            };
+            const updatedCfg: ApkConverterConfig = statusData.config
+              ? statusData.config
+              : {
+                  ...config,
+                  sha256Fingerprint: statusData.result.sha256Fingerprint || config.sha256Fingerprint,
+                  lastBuild: statusData.result,
+                };
             setConfig(updatedCfg);
             void syncPermissionsToFirestore(updatedCfg);
-            setSuccessMsg('APK converted cleanly and ready for direct download. Uninstall any older APK before installing this build.');
+            setSuccessMsg(
+              updatedCfg.autoPublishToUsers !== false
+                ? 'Official APK built and pushed LIVE to user Login & Download Site!'
+                : 'APK converted cleanly and ready for download.'
+            );
             void loadConfig();
           } else if (statusData.status === 'failed') {
             clearTimers();
@@ -760,6 +801,117 @@ export default function AdminApkConverterTab() {
     navigator.clipboard?.writeText(value).catch(() => {});
     setCopiedSha(true);
     window.setTimeout(() => setCopiedSha(false), 1800);
+  };
+
+  const handlePublishApk = async (isPublished: boolean) => {
+    setPublishingApk(true);
+    setErrorMsg(null);
+    setSuccessMsg(null);
+    try {
+      const token = await getAuthToken();
+      const res = await fetch('/api/apk-converter/publish', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({
+          isPublished,
+          externalApkUrl: config.externalApkUrl,
+          releaseNotes: config.releaseNotes,
+          appName: config.appName,
+          packageId: config.packageId,
+          versionName: config.versionName,
+          versionCode: config.versionCode,
+        }),
+      });
+      const data = await parseSafeJsonResponse(res, 'Failed to update Official APK live status.');
+      if (!res.ok || !data?.success || !data?.config) {
+        throw new Error(data?.error || 'Failed to update Official APK live status.');
+      }
+      setConfig(data.config);
+      await syncPermissionsToFirestore(data.config);
+      setSuccessMsg(
+        isPublished
+          ? `Official APK v${data.config.versionName} pushed LIVE to user Login, Profile & Download Site!`
+          : 'Official APK download paused for users.'
+      );
+    } catch (err: any) {
+      setErrorMsg(err?.message || 'Could not publish Official APK release.');
+    } finally {
+      setPublishingApk(false);
+    }
+  };
+
+  const handleReleaseApkUpload = async (event: React.ChangeEvent<HTMLInputElement>) => {
+    const file = event.target.files?.[0];
+    event.target.value = '';
+    if (!file) return;
+
+    if (!file.name.toLowerCase().endsWith('.apk')) {
+      setErrorMsg('Please select a valid Android .apk file.');
+      return;
+    }
+    if (file.size > 85 * 1024 * 1024) {
+      setErrorMsg('APK file size must be 85 MB or smaller.');
+      return;
+    }
+
+    setUploadingReleaseApk(true);
+    setReleaseApkUploadPct(5);
+    setErrorMsg(null);
+    setSuccessMsg(null);
+
+    try {
+      const token = await getAuthToken();
+      const data = await new Promise<any>((resolve, reject) => {
+        const xhr = new XMLHttpRequest();
+        xhr.open('POST', '/api/apk-converter/upload-apk', true);
+        xhr.setRequestHeader('Authorization', `Bearer ${token}`);
+        xhr.setRequestHeader('Content-Type', 'application/vnd.android.package-archive');
+        xhr.setRequestHeader('x-apk-filename', encodeURIComponent(file.name));
+
+        xhr.upload.onprogress = (ev) => {
+          if (ev.lengthComputable && ev.total > 0) {
+            setReleaseApkUploadPct(Math.min(95, Math.max(8, Math.round((ev.loaded / ev.total) * 95))));
+          }
+        };
+
+        xhr.onload = () => {
+          const text = xhr.responseText || '';
+          try {
+            const parsed = JSON.parse(text);
+            if (xhr.status >= 200 && xhr.status < 300 && parsed?.success) {
+              resolve(parsed);
+            } else {
+              reject(new Error(parsed?.error || `APK upload failed (HTTP ${xhr.status}).`));
+            }
+          } catch {
+            reject(new Error(`APK upload failed (HTTP ${xhr.status}).`));
+          }
+        };
+        xhr.onerror = () => reject(new Error('Network error while uploading APK file.'));
+        xhr.send(file);
+      });
+
+      setReleaseApkUploadPct(100);
+      if (data.config) {
+        setConfig(data.config);
+        await syncPermissionsToFirestore(data.config);
+      }
+      setSuccessMsg(`Official APK "${file.name}" uploaded & pushed LIVE to Login and Download Site!`);
+    } catch (err: any) {
+      setErrorMsg(err?.message || 'Failed to upload APK release.');
+    } finally {
+      setUploadingReleaseApk(false);
+    }
+  };
+
+  const copyDownloadSiteLink = () => {
+    const url = `${detectLiveHttpsOrigin()}/download`;
+    navigator.clipboard?.writeText(url).catch(() => {});
+    setCopiedDownloadSite(true);
+    window.setTimeout(() => setCopiedDownloadSite(false), 1800);
   };
 
   if (loading) {
@@ -1212,32 +1364,14 @@ export default function AdminApkConverterTab() {
         <div>
           <h4 className="text-sm font-bold text-white flex items-center gap-2">
             <Layers size={16} className="text-purple-400" />
-            Conversion Engine & Signing
+            Native Android App Engine & Signing
           </h4>
           <p className="text-xs text-neutral-400 mt-1">
-            All converted APKs enforce Crash-Safe WebView Fallback, standalone launch mode, auto-sized 512x512 icons, and safe direct permissions so they never close back on open.
+            Default builds compile a Play-Ready Native Android App (TWA + AssetLinks full-screen with zero browser bars) plus automatic crash-shield and 512x512 launcher icons.
           </p>
         </div>
 
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-          <button
-            type="button"
-            onClick={() => setConfig((prev) => ({ ...prev, engine: 'webview' }))}
-            className={`p-3.5 rounded-2xl border text-left transition-all ${
-              config.engine === 'webview'
-                ? 'bg-purple-600/15 border-purple-500 text-white'
-                : 'bg-black border-neutral-800 text-neutral-400 hover:border-neutral-700'
-            }`}
-          >
-            <div className="flex items-center justify-between gap-2">
-              <span className="text-xs font-bold">Crash-Safe WebView Fallback</span>
-              {config.engine === 'webview' && <Check size={14} className="text-purple-400" />}
-            </div>
-            <p className="text-[11px] text-neutral-400 mt-1">
-              Recommended. Prevents instant-exit on sideloaded phones while keeping TWA & Google Sign-In working.
-            </p>
-          </button>
-
           <button
             type="button"
             onClick={() => setConfig((prev) => ({ ...prev, engine: 'twa_customtabs' }))}
@@ -1248,11 +1382,29 @@ export default function AdminApkConverterTab() {
             }`}
           >
             <div className="flex items-center justify-between gap-2">
-              <span className="text-xs font-bold">Hybrid TWA + WebView</span>
+              <span className="text-xs font-bold">Play-Ready Native App (TWA)</span>
               {config.engine === 'twa_customtabs' && <Check size={14} className="text-purple-400" />}
             </div>
             <p className="text-[11px] text-neutral-400 mt-1">
-              Uses Chrome Trusted Web Activity with automatic WebView fallback & assetlinks protection.
+              Recommended. Opens full-screen like a real Play Store app with zero URL bar, Google Login & crash-shield.
+            </p>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setConfig((prev) => ({ ...prev, engine: 'webview' }))}
+            className={`p-3.5 rounded-2xl border text-left transition-all ${
+              config.engine === 'webview'
+                ? 'bg-purple-600/15 border-purple-500 text-white'
+                : 'bg-black border-neutral-800 text-neutral-400 hover:border-neutral-700'
+            }`}
+          >
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-xs font-bold">Standalone Bundled App</span>
+              {config.engine === 'webview' && <Check size={14} className="text-purple-400" />}
+            </div>
+            <p className="text-[11px] text-neutral-400 mt-1">
+              Self-contained Android launcher shell for uploaded ZIP builds & custom offline assets.
             </p>
           </button>
         </div>
@@ -1456,7 +1608,7 @@ export default function AdminApkConverterTab() {
                 </p>
               </div>
               <span className="text-[11px] font-semibold text-emerald-400 whitespace-nowrap">
-                {lastBuild.engine === 'twa_customtabs' ? 'Chrome TWA' : 'WebView'}
+                {lastBuild.engine === 'twa_customtabs' ? 'Native TWA Shell' : 'Standalone App'}
               </span>
             </div>
 
@@ -1498,6 +1650,187 @@ export default function AdminApkConverterTab() {
             </div>
           </div>
         )}
+      </div>
+
+      {/* Push Official APK Live to Users & Download Website */}
+      <div className="p-5 bg-neutral-900 border border-neutral-800 rounded-3xl space-y-4">
+        <input
+          ref={releaseApkInputRef}
+          type="file"
+          accept=".apk,application/vnd.android.package-archive"
+          className="hidden"
+          onChange={(e) => void handleReleaseApkUpload(e)}
+        />
+
+        <div className="flex items-start justify-between gap-3">
+          <div>
+            <h4 className="text-sm font-bold text-white flex items-center gap-2">
+              <Send size={16} className="text-amber-400" />
+              Push Official APK Live to Users
+            </h4>
+            <p className="text-xs text-neutral-400 mt-1">
+              Updates the Official APK Download button on Login/Signup, user Profiles, and the public Download Website ({detectLiveHttpsOrigin()}/download).
+            </p>
+          </div>
+          <span
+            className={`px-2.5 py-1 rounded-lg text-[11px] font-bold whitespace-nowrap shrink-0 ${
+              config.publishedRelease?.isPublished
+                ? 'bg-emerald-500/15 text-emerald-300 border border-emerald-500/30'
+                : 'bg-neutral-800 text-neutral-400 border border-neutral-700'
+            }`}
+          >
+            {config.publishedRelease?.isPublished ? 'Live to Users' : 'Not Pushed'}
+          </span>
+        </div>
+
+        {/* Shareable Official Download Site URL */}
+        <div className="p-3.5 rounded-2xl bg-black border border-neutral-800 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="min-w-0">
+            <p className="text-[11px] font-semibold text-amber-400">Public Official APK Download Portal</p>
+            <p className="text-xs text-neutral-200 truncate font-mono mt-0.5">
+              {detectLiveHttpsOrigin()}/download
+            </p>
+          </div>
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={copyDownloadSiteLink}
+              className="min-h-[40px] px-3 rounded-xl bg-neutral-900 border border-neutral-700 text-xs font-semibold text-white hover:border-amber-500 flex items-center gap-1.5 whitespace-nowrap"
+            >
+              {copiedDownloadSite ? <Check size={13} className="text-emerald-400" /> : <Copy size={13} />}
+              {copiedDownloadSite ? 'Copied' : 'Copy Site URL'}
+            </button>
+            <a
+              href="/download"
+              target="_blank"
+              rel="noreferrer"
+              className="min-h-[40px] px-3 rounded-xl bg-amber-500 text-black text-xs font-bold flex items-center gap-1.5 whitespace-nowrap"
+            >
+              <ExternalLink size={13} />
+              Preview
+            </a>
+          </div>
+        </div>
+
+        {config.publishedRelease?.isPublished && (
+          <div className="p-3.5 rounded-2xl bg-emerald-500/5 border border-emerald-500/25 flex items-center justify-between gap-3">
+            <div className="min-w-0">
+              <p className="text-xs font-bold text-emerald-300 truncate">
+                Live Build: {config.publishedRelease.apkFileName}
+              </p>
+              <p className="text-[11px] text-neutral-400 tabular-nums mt-0.5">
+                v{config.publishedRelease.versionName} (Code {config.publishedRelease.versionCode})
+                {config.publishedRelease.apkSizeBytes > 0
+                  ? ` · ${formatMb(config.publishedRelease.apkSizeBytes)}`
+                  : ''}
+              </p>
+            </div>
+            <a
+              href="/api/public/download-apk"
+              className="min-h-[38px] px-3 rounded-xl bg-emerald-600/20 border border-emerald-500/30 text-emerald-300 text-xs font-bold flex items-center gap-1.5 shrink-0 whitespace-nowrap"
+            >
+              <Download size={13} />
+              Test APK
+            </a>
+          </div>
+        )}
+
+        {/* Auto-Publish Toggle */}
+        <button
+          type="button"
+          onClick={() =>
+            setConfig((prev) => ({
+              ...prev,
+              autoPublishToUsers: !prev.autoPublishToUsers,
+            }))
+          }
+          className="w-full min-h-[52px] px-3.5 py-2.5 rounded-2xl bg-black border border-neutral-800 flex items-center justify-between gap-3 text-left"
+        >
+          <div className="min-w-0">
+            <p className="text-xs font-semibold text-white">Auto-Push APK Live After Build</p>
+            <p className="text-[11px] text-neutral-400 truncate">
+              Immediately updates Login, Profile & Download Website when APK build finishes
+            </p>
+          </div>
+          <span
+            className={`w-11 h-6 rounded-full p-0.5 transition-colors shrink-0 flex items-center ${
+              config.autoPublishToUsers !== false ? 'bg-emerald-500 justify-end' : 'bg-neutral-700 justify-start'
+            }`}
+          >
+            <span className="w-5 h-5 rounded-full bg-white shadow" />
+          </span>
+        </button>
+
+        {/* Direct .APK Upload */}
+        <div className="p-3.5 rounded-2xl bg-black border border-neutral-800 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="min-w-0">
+            <p className="text-xs font-semibold text-white">Upload Custom Signed APK (.apk)</p>
+            <p className="text-[11px] text-neutral-400 mt-0.5">
+              Upload any Play-signed .apk file (up to 85 MB) to serve directly to all users.
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={() => releaseApkInputRef.current?.click()}
+            disabled={uploadingReleaseApk || converting}
+            className="min-h-[44px] px-4 rounded-xl bg-neutral-900 border border-neutral-700 hover:border-amber-500 text-xs font-bold text-white flex items-center justify-center gap-2 whitespace-nowrap shrink-0"
+          >
+            {uploadingReleaseApk ? <Loader2 size={14} className="animate-spin text-amber-400" /> : <Upload size={14} className="text-amber-400" />}
+            {uploadingReleaseApk ? `Uploading ${releaseApkUploadPct}%` : 'Upload .APK'}
+          </button>
+        </div>
+
+        {/* External Permanent Mirror URL + Release Notes */}
+        <div className="space-y-3">
+          <div>
+            <label className="block text-xs font-semibold text-neutral-300 mb-1.5">
+              External Direct APK URL (Optional Permanent Mirror)
+            </label>
+            <input
+              type="url"
+              value={config.externalApkUrl || ''}
+              onChange={(e) => setConfig((prev) => ({ ...prev, externalApkUrl: e.target.value }))}
+              placeholder="https://example.com/SheruEsports-Official.apk"
+              className="w-full min-h-[44px] px-3.5 py-2.5 rounded-xl bg-black border border-neutral-800 text-xs text-white focus:outline-none focus:border-amber-500"
+            />
+          </div>
+
+          <div>
+            <label className="block text-xs font-semibold text-neutral-300 mb-1.5">
+              Release Notes (Shown on Download Website)
+            </label>
+            <textarea
+              rows={2}
+              value={config.releaseNotes || ''}
+              onChange={(e) => setConfig((prev) => ({ ...prev, releaseNotes: e.target.value }))}
+              placeholder="Full-screen native Android shell, instant custom room notifications, and faster wallet sync."
+              className="w-full px-3.5 py-2.5 rounded-xl bg-black border border-neutral-800 text-xs text-white focus:outline-none focus:border-amber-500"
+            />
+          </div>
+        </div>
+
+        <div className="flex flex-wrap gap-2.5 pt-1">
+          <button
+            type="button"
+            onClick={() => void handlePublishApk(true)}
+            disabled={publishingApk || converting || uploadingReleaseApk}
+            className="flex-1 min-w-[200px] min-h-[48px] px-4 rounded-2xl bg-gradient-to-r from-amber-500 to-orange-500 hover:brightness-110 disabled:opacity-60 text-black text-xs font-black uppercase tracking-wider flex items-center justify-center gap-2 transition-all"
+          >
+            {publishingApk ? <Loader2 size={15} className="animate-spin" /> : <Send size={15} />}
+            {publishingApk ? 'Pushing Live...' : 'Push / Update APK Live Now'}
+          </button>
+
+          {config.publishedRelease?.isPublished && (
+            <button
+              type="button"
+              onClick={() => void handlePublishApk(false)}
+              disabled={publishingApk || converting}
+              className="min-h-[48px] px-4 rounded-2xl bg-neutral-950 border border-neutral-700 hover:border-red-500 text-xs font-bold text-neutral-300 hover:text-red-300 flex items-center justify-center gap-2 transition-colors"
+            >
+              Pause Download
+            </button>
+          )}
+        </div>
       </div>
     </div>
   );

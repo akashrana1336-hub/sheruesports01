@@ -22,7 +22,12 @@ import {
   Send,
   MessageCircle,
   Facebook,
+  Smartphone,
+  Download,
 } from 'lucide-react';
+import { useNavigate } from 'react-router-dom';
+import { usePWAInstall } from '../hooks/usePWAInstall';
+import { useOfficialApkRelease, formatApkSizeMb } from '../hooks/useOfficialApkRelease';
 import { Page, StaffMember, User } from '../types';
 import SupportModal from '../components/SupportModal';
 import MyOrdersModal from '../components/MyOrdersModal';
@@ -46,6 +51,9 @@ interface ProfilePageProps {
 
 export default function ProfilePage({ user, staffProfile, onPageChange, onLogout }: ProfilePageProps) {
   const { appName, logoUrl, socialMedia, adminAccess, adminAccessLoaded } = useBranding();
+  const navigate = useNavigate();
+  const { isAppMode } = usePWAInstall();
+  const { release, triggerApkDownload } = useOfficialApkRelease();
   const [isSupportOpen, setIsSupportOpen] = useState(false);
   const [isOrdersOpen, setIsOrdersOpen] = useState(false);
   const [isLogoutDialogOpen, setIsLogoutDialogOpen] = useState(false);
@@ -336,6 +344,40 @@ export default function ProfilePage({ user, staffProfile, onPageChange, onLogout
             </div>
             <ChevronRight size={18} className="text-slate-500" />
           </button>
+
+          {/* Official Android App (.APK) Download / Update */}
+          {(release.available || !isAppMode) && (
+            <button
+              type="button"
+              onClick={() => {
+                if (release.available) {
+                  triggerApkDownload();
+                } else {
+                  navigate('/download');
+                }
+              }}
+              className="w-full bg-amber-50 hover:bg-amber-100/80 active:scale-[0.99] rounded-xl px-4 py-3.5 flex items-center justify-between border border-amber-300/80 shadow-xs transition-all text-left"
+            >
+              <div className="flex items-center gap-3.5 min-w-0">
+                {release.available ? (
+                  <Download size={20} className="text-amber-700 shrink-0" />
+                ) : (
+                  <Smartphone size={20} className="text-amber-700 shrink-0" />
+                )}
+                <div className="min-w-0">
+                  <span className="text-sm font-extrabold text-amber-950 block">
+                    {release.available ? `Download ${appName} APK` : `Official ${appName} App`}
+                  </span>
+                  <span className="text-[11px] font-semibold text-amber-800 truncate block tabular-nums">
+                    {release.available
+                      ? `v${release.versionName}${formatApkSizeMb(release.apkSizeBytes) ? ` · ${formatApkSizeMb(release.apkSizeBytes)}` : ''} · Direct Android Install`
+                      : 'Open Official APK Download Site'}
+                  </span>
+                </div>
+              </div>
+              <ChevronRight size={18} className="text-amber-700 shrink-0" />
+            </button>
+          )}
 
           {/* Admin Control Panel (Primary Admin) */}
           {isAdminUser && (
