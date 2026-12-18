@@ -1,5 +1,4 @@
-import React, { useState, useEffect } from 'react';
-import { useBranding, DEFAULT_APP_LOGO } from '../context/BrandingContext';
+import React from 'react';
 
 interface AppCurrencyBadgeProps {
   size?: number;
@@ -7,29 +6,34 @@ interface AppCurrencyBadgeProps {
 }
 
 export default function AppCurrencyBadge({ size = 18, className = '' }: AppCurrencyBadgeProps) {
-  const { logoUrl, appName } = useBranding();
-  const [imgSrc, setImgSrc] = useState(logoUrl || DEFAULT_APP_LOGO);
-
-  useEffect(() => {
-    setImgSrc(logoUrl || DEFAULT_APP_LOGO);
-  }, [logoUrl]);
-
   return (
     <span
       style={{ width: size, height: size }}
-      className={`inline-flex items-center justify-center rounded-full overflow-hidden border border-amber-400/75 bg-[#090d16] shadow-xs shrink-0 select-none ${className}`}
+      aria-label="Coin"
+      className={`inline-flex items-center justify-center rounded-full shrink-0 select-none ${className}`}
     >
-      <img
-        src={imgSrc}
-        alt={appName}
-        referrerPolicy="no-referrer"
-        onError={() => {
-          if (imgSrc !== DEFAULT_APP_LOGO) {
-            setImgSrc(DEFAULT_APP_LOGO);
-          }
-        }}
-        className="w-full h-full object-contain rounded-full"
-      />
+      <svg
+        width={size}
+        height={size}
+        viewBox="0 0 24 24"
+        fill="none"
+        xmlns="http://www.w3.org/2000/svg"
+        className="w-full h-full block"
+      >
+        <circle cx="12" cy="12" r="11" fill="#F59E0B" />
+        <circle cx="12" cy="12" r="8.5" fill="#FBBF24" stroke="#D97706" strokeWidth="1.2" />
+        <text
+          x="12"
+          y="16.2"
+          textAnchor="middle"
+          fill="#78350F"
+          fontSize="12.5"
+          fontWeight="900"
+          fontFamily="Plus Jakarta Sans, Arial, sans-serif"
+        >
+          ₹
+        </text>
+      </svg>
     </span>
   );
 }
