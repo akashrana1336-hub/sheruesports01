@@ -1,5 +1,4 @@
 import React, { useState, useEffect } from 'react';
-import { Loader2 } from 'lucide-react';
 
 interface SafeImageProps {
   src?: string;
@@ -64,9 +63,7 @@ export default function SafeImage({
   return (
     <div className={`relative overflow-hidden ${className}`}>
       {isLoading && showLoader && (
-        <div className="absolute inset-0 bg-neutral-900 flex items-center justify-center z-0">
-          <Loader2 className="text-amber-400 animate-spin" size={18} />
-        </div>
+        <div className="absolute inset-0 bg-[#0b1528] z-0" />
       )}
 
       <img

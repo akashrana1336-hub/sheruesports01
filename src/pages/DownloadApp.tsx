@@ -219,7 +219,7 @@ export default function DownloadAppPage() {
               </p>
               <p className="text-sm sm:text-base text-zinc-300 leading-relaxed max-w-xl">
                 {release.releaseNotes ||
-                  'Join daily custom esports tournaments, receive instant Room ID & password notifications, and withdraw winnings securely from the official native Android app — zero browser address bars.'}
+                  'Join daily custom esports tournaments, receive instant Room ID & password notifications, and withdraw winnings securely from the official Android app.'}
               </p>
             </div>
 
@@ -347,7 +347,7 @@ export default function DownloadAppPage() {
               </h2>
             </div>
             <p className="text-xs text-zinc-400">
-              Works on Android 8.0 and above · Chrome Custom Tabs native shell
+              Works on Android 8.0 and above · Direct signed APK install
             </p>
           </div>
 
@@ -392,7 +392,7 @@ export default function DownloadAppPage() {
               Real Full-Screen Android App
             </h3>
             <p className="text-xs text-zinc-400 leading-relaxed">
-              Verified Digital Asset Links open {appTitle} cleanly edge-to-edge without any Chrome URL bar or browser controls.
+              Dedicated launcher icon, dark status bar theming, and smooth full-screen tournament navigation designed for mobile play.
             </p>
           </div>
 

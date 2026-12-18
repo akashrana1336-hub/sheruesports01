@@ -131,7 +131,7 @@ const DEFAULT_CONFIG: ApkConverterConfig = {
   sourceType: 'url',
   uploadedZip: null,
   appUrl: SHARED_LIVE_FALLBACK_URL,
-  engine: 'twa_customtabs',
+  engine: 'webview',
   display: 'standalone',
   orientation: 'default',
   themeColor: '#07080d',
@@ -1364,14 +1364,32 @@ export default function AdminApkConverterTab() {
         <div>
           <h4 className="text-sm font-bold text-white flex items-center gap-2">
             <Layers size={16} className="text-purple-400" />
-            Native Android App Engine & Signing
+            App Packaging Mode &amp; Signing
           </h4>
-          <p className="text-xs text-neutral-400 mt-1">
-            Default builds compile a Play-Ready Native Android App (TWA + AssetLinks full-screen with zero browser bars) plus automatic crash-shield and 512x512 launcher icons.
+          <p className="text-xs text-neutral-400 mt-1 leading-relaxed">
+            Honest note: Instant cloud builds run on Chrome TWA, so Android Chrome always displays the <span className="text-amber-300 font-semibold">&ldquo;Running in Chrome&rdquo;</span> notification on launch. For a <span className="text-emerald-400 font-semibold">true No-Chrome app</span> (no Chrome popup, no Chrome icon, no website data notice), export the <span className="text-white font-semibold">No-Chrome Native Android (.zip)</span> below — it includes a free 1-click GitHub Actions APK builder — then upload the resulting <span className="text-white font-semibold">.apk</span> under Push Official APK Live.
           </p>
         </div>
 
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+          <button
+            type="button"
+            onClick={() => setConfig((prev) => ({ ...prev, engine: 'webview' }))}
+            className={`p-3.5 rounded-2xl border text-left transition-all ${
+              config.engine === 'webview'
+                ? 'bg-emerald-600/15 border-emerald-500 text-white'
+                : 'bg-black border-neutral-800 text-neutral-400 hover:border-neutral-700'
+            }`}
+          >
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-xs font-bold">No-Chrome Native WebView (Recommended)</span>
+              {config.engine === 'webview' && <Check size={14} className="text-emerald-400" />}
+            </div>
+            <p className="text-[11px] text-neutral-400 mt-1">
+              ZERO &ldquo;Running in Chrome&rdquo; banner or Chrome status icon. Exported in the Android Project ZIP with 1-click GitHub Cloud APK build.
+            </p>
+          </button>
+
           <button
             type="button"
             onClick={() => setConfig((prev) => ({ ...prev, engine: 'twa_customtabs' }))}
@@ -1382,29 +1400,11 @@ export default function AdminApkConverterTab() {
             }`}
           >
             <div className="flex items-center justify-between gap-2">
-              <span className="text-xs font-bold">Play-Ready Native App (TWA)</span>
+              <span className="text-xs font-bold">Instant Cloud Chrome TWA</span>
               {config.engine === 'twa_customtabs' && <Check size={14} className="text-purple-400" />}
             </div>
             <p className="text-[11px] text-neutral-400 mt-1">
-              Recommended. Opens full-screen like a real Play Store app with zero URL bar, Google Login & crash-shield.
-            </p>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setConfig((prev) => ({ ...prev, engine: 'webview' }))}
-            className={`p-3.5 rounded-2xl border text-left transition-all ${
-              config.engine === 'webview'
-                ? 'bg-purple-600/15 border-purple-500 text-white'
-                : 'bg-black border-neutral-800 text-neutral-400 hover:border-neutral-700'
-            }`}
-          >
-            <div className="flex items-center justify-between gap-2">
-              <span className="text-xs font-bold">Standalone Bundled App</span>
-              {config.engine === 'webview' && <Check size={14} className="text-purple-400" />}
-            </div>
-            <p className="text-[11px] text-neutral-400 mt-1">
-              Self-contained Android launcher shell for uploaded ZIP builds & custom offline assets.
+              Quick online APK build &amp; Google Login support, but Android Chrome shows the &ldquo;Running in Chrome&rdquo; banner.
             </p>
           </button>
         </div>
@@ -1533,38 +1533,38 @@ export default function AdminApkConverterTab() {
           </h4>
           <p className="text-xs text-neutral-400 mt-1">
             {config.sourceType === 'uploaded_zip'
-              ? 'Compile your uploaded project ZIP into a live APK or download the bundled Android Studio project ZIP.'
-              : 'Generate an installable signed APK online or export the complete crash-proof Android Studio project ZIP anytime.'}
+              ? 'Compile your uploaded project ZIP into a quick Cloud Chrome TWA APK, or export the true No-Chrome Native Android ZIP (with 1-click GitHub APK build).'
+              : 'Quick Cloud build uses Chrome TWA (shows "Running in Chrome"). For zero Chrome popup/web feel, export the No-Chrome Native Android ZIP (free 2-min GitHub Actions build) and upload the signed .apk below.'}
           </p>
         </div>
 
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
           <button
             type="button"
-            onClick={() => void handleStartConvert()}
-            disabled={converting || downloadingZip || uploadingZip}
-            className="min-h-[48px] px-4 rounded-2xl bg-purple-600 hover:bg-purple-500 disabled:opacity-60 text-xs font-bold text-white flex items-center justify-center gap-2 transition-colors shadow-lg shadow-purple-600/20"
+            onClick={() => void handleDownloadAndroidZip()}
+            disabled={downloadingZip || converting || uploadingZip}
+            className="min-h-[48px] px-4 rounded-2xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-60 text-xs font-bold text-white flex items-center justify-center gap-2 transition-colors shadow-lg shadow-emerald-600/20"
           >
-            {converting ? <Loader2 size={16} className="animate-spin" /> : <Smartphone size={16} />}
-            {converting
-              ? 'Converting APK...'
-              : config.sourceType === 'uploaded_zip'
-                ? 'Convert ZIP to Live APK'
-                : 'Convert Website to APK'}
+            {downloadingZip ? (
+              <Loader2 size={16} className="animate-spin text-white" />
+            ) : (
+              <FileArchive size={16} className="text-white" />
+            )}
+            {downloadingZip ? 'Packaging ZIP...' : 'No-Chrome Native Project (.zip)'}
           </button>
 
           <button
             type="button"
-            onClick={() => void handleDownloadAndroidZip()}
-            disabled={downloadingZip || converting || uploadingZip}
-            className="min-h-[48px] px-4 rounded-2xl bg-neutral-950 border border-neutral-700 hover:border-emerald-500 disabled:opacity-60 text-xs font-bold text-white flex items-center justify-center gap-2 transition-colors"
+            onClick={() => void handleStartConvert()}
+            disabled={converting || downloadingZip || uploadingZip}
+            className="min-h-[48px] px-4 rounded-2xl bg-neutral-950 border border-neutral-700 hover:border-purple-500 disabled:opacity-60 text-xs font-bold text-white flex items-center justify-center gap-2 transition-colors"
           >
-            {downloadingZip ? (
-              <Loader2 size={16} className="animate-spin text-emerald-400" />
-            ) : (
-              <FileArchive size={16} className="text-emerald-400" />
-            )}
-            {downloadingZip ? 'Packaging ZIP...' : 'Android Studio Project (.zip)'}
+            {converting ? <Loader2 size={16} className="animate-spin text-purple-400" /> : <Smartphone size={16} className="text-purple-400" />}
+            {converting
+              ? 'Converting APK...'
+              : config.sourceType === 'uploaded_zip'
+                ? 'Quick Cloud APK (Chrome TWA)'
+                : 'Quick Cloud APK (Chrome TWA)'}
           </button>
         </div>
 
@@ -1608,7 +1608,7 @@ export default function AdminApkConverterTab() {
                 </p>
               </div>
               <span className="text-[11px] font-semibold text-emerald-400 whitespace-nowrap">
-                {lastBuild.engine === 'twa_customtabs' ? 'Native TWA Shell' : 'Standalone App'}
+                {lastBuild.engine === 'twa_customtabs' ? 'Chrome TWA' : 'Native WebView'}
               </span>
             </div>
 

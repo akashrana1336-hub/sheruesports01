@@ -188,7 +188,7 @@ export function getDefaultApkConverterConfig(detectedOrigin?: string): ApkConver
     sourceType: "url",
     uploadedZip: null,
     appUrl: resolveDefaultLiveUrl(detectedOrigin),
-    engine: "twa_customtabs",
+    engine: "webview",
     display: "standalone",
     orientation: "default",
     themeColor: "#07080d",
@@ -2444,6 +2444,8 @@ export function buildNativeAndroidWebViewZip(cfg: ApkConverterConfig): { fileNam
         <activity
             android:name=".MainActivity"
             android:exported="true"
+            android:launchMode="singleTop"
+            android:windowSoftInputMode="adjustResize"
             android:screenOrientation="${cfg.orientation === "portrait" ? "portrait" : "unspecified"}"
             android:configChanges="orientation|screenSize|keyboardHidden|smallestScreenSize|screenLayout">
             <intent-filter>
@@ -2470,8 +2472,12 @@ import android.graphics.Color
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.view.Gravity
 import android.view.View
+import android.view.ViewGroup
 import android.view.WindowInsetsController
+import android.view.WindowManager
+import android.webkit.CookieManager
 import android.webkit.GeolocationPermissions
 import android.webkit.JavascriptInterface
 import android.webkit.PermissionRequest
@@ -2484,6 +2490,8 @@ import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import android.widget.FrameLayout
+import android.widget.ImageView
 import androidx.activity.ComponentActivity
 import androidx.activity.OnBackPressedCallback
 import androidx.activity.result.contract.ActivityResultContracts
@@ -2493,6 +2501,8 @@ import androidx.webkit.WebViewAssetLoader
 
 class MainActivity : ComponentActivity() {
     private lateinit var webView: WebView
+    private lateinit var splashOverlay: FrameLayout
+    private var splashHidden = false
     private var filePathCallback: ValueCallback<Array<Uri>>? = null
     private val localBundleUrl = "https://appassets.androidplatform.net/assets/www/index.html"
     private val hasBundledWww = ${hasBundledWww ? "true" : "false"}
@@ -2515,6 +2525,16 @@ class MainActivity : ComponentActivity() {
             filePathCallback = null
         }
 
+    private fun hideSplashSmoothly() {
+        if (splashHidden || !::splashOverlay.isInitialized) return
+        splashHidden = true
+        splashOverlay.animate()
+            .alpha(0f)
+            .setDuration(${Math.max(150, Math.min(600, cfg.splashFadeMs || 250))}L)
+            .withEndAction { splashOverlay.visibility = View.GONE }
+            .start()
+    }
+
     @SuppressLint("SetJavaScriptEnabled")
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -2527,17 +2547,49 @@ class MainActivity : ComponentActivity() {
             }
         }
 
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            window.attributes.layoutInDisplayCutoutMode =
+                WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+        }
         window.statusBarColor = Color.parseColor("${cfg.themeColor}")
         window.navigationBarColor = Color.parseColor("${cfg.backgroundColor}")
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             window.insetsController?.setSystemBarsAppearance(0, WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS)
         }
 
+        val root = FrameLayout(this).apply {
+            setBackgroundColor(Color.parseColor("${cfg.backgroundColor}"))
+        }
+
         webView = WebView(this).apply {
             setBackgroundColor(Color.parseColor("${cfg.backgroundColor}"))
             overScrollMode = View.OVER_SCROLL_NEVER
+            isVerticalScrollBarEnabled = false
+            isHorizontalScrollBarEnabled = false
+            isHapticFeedbackEnabled = true
+            setOnLongClickListener { true }
+            isLongClickable = false
         }
-        setContentView(webView)
+
+        val logoSizePx = (96 * resources.displayMetrics.density).toInt()
+        splashOverlay = FrameLayout(this).apply {
+            setBackgroundColor(Color.parseColor("${cfg.backgroundColor}"))
+            val logo = ImageView(this@MainActivity).apply {
+                setImageResource(R.mipmap.ic_launcher)
+                scaleType = ImageView.ScaleType.CENTER_CROP
+            }
+            addView(logo, FrameLayout.LayoutParams(logoSizePx, logoSizePx, Gravity.CENTER))
+        }
+
+        root.addView(
+            webView,
+            FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
+        )
+        root.addView(
+            splashOverlay,
+            FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
+        )
+        setContentView(root)
 
         val settings = webView.settings
         settings.javaScriptEnabled = true
@@ -2548,8 +2600,17 @@ class MainActivity : ComponentActivity() {
         settings.mediaPlaybackRequiresUserGesture = false
         settings.useWideViewPort = true
         settings.loadWithOverviewMode = true
+        settings.setSupportZoom(false)
+        settings.builtInZoomControls = false
+        settings.displayZoomControls = false
+        settings.textZoom = 100
         settings.cacheMode = WebSettings.LOAD_DEFAULT
         settings.mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
+        settings.userAgentString = "\${settings.userAgentString} SheruEsportsNativeApp/${cfg.versionName}"
+
+        val cookieManager = CookieManager.getInstance()
+        cookieManager.setAcceptCookie(true)
+        cookieManager.setAcceptThirdPartyCookies(webView, true)
 
         val assetLoader = WebViewAssetLoader.Builder()
             .addPathHandler("/assets/", WebViewAssetLoader.AssetsPathHandler(this))
@@ -2582,12 +2643,19 @@ class MainActivity : ComponentActivity() {
                 }
             }
 
+            override fun onPageFinished(view: WebView?, url: String?) {
+                super.onPageFinished(view, url)
+                CookieManager.getInstance().flush()
+                hideSplashSmoothly()
+            }
+
             override fun onReceivedError(view: WebView?, request: WebResourceRequest?, error: WebResourceError?) {
                 if (request?.isForMainFrame == true) {
                     if (hasBundledWww && view?.url != localBundleUrl) {
                         view?.loadUrl(localBundleUrl)
                         return
                     }
+                    hideSplashSmoothly()
                     val safeHtml = """
                         <html><body style="background:${cfg.backgroundColor};color:#fff;font-family:sans-serif;display:flex;flex-direction:column;align-items:center;justify-content:center;height:100vh;margin:0;text-align:center;padding:24px;">
                         <h2 style="margin-bottom:8px;">Connection Interrupted</h2>
@@ -2608,6 +2676,12 @@ class MainActivity : ComponentActivity() {
         }
 
         webView.webChromeClient = object : WebChromeClient() {
+            override fun onProgressChanged(view: WebView?, newProgress: Int) {
+                if (newProgress >= 80) {
+                    hideSplashSmoothly()
+                }
+            }
+
             override fun onPermissionRequest(request: PermissionRequest?) {
                 runOnUiThread {
                     try {
@@ -2654,7 +2728,15 @@ class MainActivity : ComponentActivity() {
             requestDirectRuntimePermissions()
         }
 
+        webView.postDelayed({ hideSplashSmoothly() }, 5000L)
         webView.loadUrl(initialLaunchUrl)
+    }
+
+    override fun onPause() {
+        super.onPause()
+        try {
+            CookieManager.getInstance().flush()
+        } catch (_: Throwable) {}
     }
 
     private fun requiredRuntimePermissions(): List<String> {
@@ -2768,6 +2850,8 @@ android {
     buildTypes {
         release {
             isMinifyEnabled = false
+            // Always signed so APK installs cleanly on any Android phone right after build
+            signingConfig = signingConfigs.getByName("debug")
         }
     }
 
@@ -2814,6 +2898,60 @@ android.useAndroidX=true
 kotlin.code.style=official
 `;
 
+  const githubWorkflowYml = `name: Build No-Chrome Native Android APK
+
+on:
+  push:
+    branches: [ main, master ]
+  workflow_dispatch:
+
+jobs:
+  build-apk:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout project
+        uses: actions/checkout@v4
+
+      - name: Setup JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - name: Setup Gradle 8.9
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+
+      - name: Compile signed No-Chrome Android APK
+        run: gradle assembleRelease --no-daemon
+
+      - name: Upload APK Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${cfg.shortName.toLowerCase().replace(/[^a-z0-9]+/g, "-") || "sheruesports"}-native-nochrome-apk
+          path: app/build/outputs/apk/release/app-release.apk
+`;
+
+  const buildReadme = `# ${cfg.appName} — True No-Chrome Native Android APK
+
+This project compiles a **standalone Kotlin Android WebView APK**:
+- **ZERO** "Running in Chrome" banner
+- **ZERO** Chrome icon in the status bar
+- **ZERO** website domain disclosure popup
+- Smooth native splash fade, disabled zoom/scrollbars, persistent login cookies, and direct Android permissions.
+
+## Option A: Build FREE in 2 Minutes via GitHub (No Android Studio Needed)
+1. Create a new repository on https://github.com/new (Private or Public).
+2. Extract this ZIP and upload all files (including \`.github/workflows/build-apk.yml\`) to that repository.
+3. Open the **Actions** tab → click **Build No-Chrome Native Android APK** → click **Run workflow**.
+4. Wait ~2 minutes → download \`app-release.apk\` from **Artifacts**.
+5. Go back to your Admin Panel → **APK CONVERT** → **Push Official APK Live** → **Upload .APK**. Your Login page, Profile, and \`/download\` site will immediately serve this true No-Chrome APK to every user!
+
+## Option B: Build Locally in Android Studio
+Open this folder in Android Studio → **Build → Build Bundle(s) / APK(s) → Build APK(s)**.
+`;
+
   const entries: Array<{ name: string; content: Buffer | string }> = [
     { name: "settings.gradle.kts", content: settingsGradle },
     { name: "build.gradle.kts", content: rootBuildGradle },
@@ -2824,13 +2962,16 @@ kotlin.code.style=official
     { name: "app/src/main/res/values/strings.xml", content: stringsXml },
     { name: "app/src/main/res/values/styles.xml", content: stylesXml },
     { name: "app/src/main/res/values/colors.xml", content: colorsXml },
+    { name: ".github/workflows/build-apk.yml", content: githubWorkflowYml },
+    { name: "README_BUILD_APK.md", content: buildReadme },
   ];
 
   const iconBuf = readLocalIconBuffer(cfg.iconUrl);
   if (iconBuf) {
     entries.push(
       { name: "app/src/main/res/mipmap-xxxhdpi/ic_launcher.png", content: iconBuf },
-      { name: "app/src/main/res/mipmap-xxhdpi/ic_launcher.png", content: iconBuf }
+      { name: "app/src/main/res/mipmap-xxhdpi/ic_launcher.png", content: iconBuf },
+      { name: "app/src/main/res/mipmap-xhdpi/ic_launcher.png", content: iconBuf }
     );
   }
 
@@ -2851,7 +2992,7 @@ kotlin.code.style=official
 
   const slug = cfg.shortName.toLowerCase().replace(/[^a-z0-9]+/g, "-") || "sheruesports";
   return {
-    fileName: `${slug}-android-webview-v${cfg.versionName}.zip`,
+    fileName: `${slug}-no-chrome-native-android-v${cfg.versionName}.zip`,
     buffer: createZipArchive(entries),
   };
 }

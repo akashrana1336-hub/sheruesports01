@@ -2,8 +2,8 @@ import React, { useState, useEffect, useMemo } from 'react';
 import { motion } from 'motion/react';
 import { Game, Page, Tournament } from '../types';
 import { db, handleFirestoreError, OperationType } from '../lib/firebase';
-import { collection, query, orderBy, onSnapshot } from 'firebase/firestore';
-import { Gamepad2, Sparkles, Loader2 } from 'lucide-react';
+import { collection, query, limit, onSnapshot } from 'firebase/firestore';
+import { Gamepad2, Sparkles } from 'lucide-react';
 import SafeImage from './SafeImage';
 import { GAMES } from '../constants';
 
@@ -23,40 +23,67 @@ interface EsportsGamesGridProps {
   onPageChange: (page: Page, param?: string) => void;
 }
 
+const MODES_CACHE_KEY = 'sheru_cached_game_modes_v1';
+const GAMES_CACHE_KEY = 'sheru_cached_games_v1';
+
+function readCachedArray<T>(key: string, fallback: T[]): T[] {
+  try {
+    const raw = localStorage.getItem(key);
+    if (!raw) return fallback;
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? (parsed as T[]) : fallback;
+  } catch {
+    return fallback;
+  }
+}
+
 export default function EsportsGamesGrid({ matches, onPageChange }: EsportsGamesGridProps) {
   const [activeTab, setActiveTab] = useState<'all' | 'tournament' | 'solo'>('all');
   const [selectedGameFilter, setSelectedGameFilter] = useState<string>('all');
-  const [modes, setModes] = useState<GameMode[]>([]);
-  const [games, setGames] = useState<Game[]>(GAMES);
-  const [loading, setLoading] = useState(true);
+  const [modes, setModes] = useState<GameMode[]>(() => readCachedArray<GameMode>(MODES_CACHE_KEY, []));
+  const [games, setGames] = useState<Game[]>(() => readCachedArray<Game>(GAMES_CACHE_KEY, GAMES));
+  const [loading, setLoading] = useState<boolean>(() => readCachedArray<GameMode>(MODES_CACHE_KEY, []).length === 0);
 
   // Fetch games and dynamic game modes configured in Admin
   useEffect(() => {
     const unsubGames = onSnapshot(
-      collection(db, 'games'),
+      query(collection(db, 'games'), limit(50)),
       (snapshot) => {
         const merged = new Map<string, Game>();
         GAMES.forEach((g) => merged.set(g.id, g));
         snapshot.docs.forEach((d) => {
           merged.set(d.id, { id: d.id, ...(d.data() as Omit<Game, 'id'>) });
         });
-        setGames(Array.from(merged.values()));
+        const nextGames = Array.from(merged.values());
+        setGames(nextGames);
+        try {
+          localStorage.setItem(GAMES_CACHE_KEY, JSON.stringify(nextGames));
+        } catch {
+          // ignore storage quota errors
+        }
       },
       () => {
-        setGames(GAMES);
+        setGames((prev) => (prev.length > 0 ? prev : GAMES));
       }
     );
 
-    const q = query(collection(db, 'gameModes'), orderBy('order', 'asc'));
+    const q = query(collection(db, 'gameModes'), limit(100));
     const unsubscribe = onSnapshot(
       q,
       (snapshot) => {
-        const fetchedModes = snapshot.docs.map((docSnap) => ({
-          ...(docSnap.data() as GameMode),
-          docId: docSnap.id,
-        }));
+        const fetchedModes = snapshot.docs
+          .map((docSnap) => ({
+            ...(docSnap.data() as GameMode),
+            docId: docSnap.id,
+          }))
+          .sort((a, b) => Number(a.order ?? 999) - Number(b.order ?? 999));
         setModes(fetchedModes);
         setLoading(false);
+        try {
+          localStorage.setItem(MODES_CACHE_KEY, JSON.stringify(fetchedModes));
+        } catch {
+          // ignore storage quota errors
+        }
       },
       (error) => {
         console.warn('Error listening to game modes on Home:', error);
@@ -194,9 +221,9 @@ export default function EsportsGamesGrid({ matches, onPageChange }: EsportsGames
           {Array.from({ length: 6 }).map((_, i) => (
             <div
               key={i}
-              className="aspect-[1/1.2] rounded-xl sm:rounded-2xl bg-[#091326] border border-[#1b2f56]/40 animate-pulse flex items-center justify-center"
+              className="aspect-[1/1.2] rounded-xl sm:rounded-2xl bg-[#091326] border border-[#1b2f56]/40 overflow-hidden flex flex-col justify-end"
             >
-              <Loader2 size={16} className="animate-spin text-blue-500/40" />
+              <div className="w-full h-7 bg-[#121c33]/80 border-t border-[#1e2f52]/50" />
             </div>
           ))}
         </div>

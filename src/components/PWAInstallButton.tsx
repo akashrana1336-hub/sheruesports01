@@ -158,7 +158,7 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({
                     <span className="font-bold text-amber-400">Install unknown apps</span> for your browser once.
                   </li>
                   <li>
-                    Tap <span className="font-bold text-white">Install</span> &amp; launch full-screen native app with zero browser bars.
+                    Tap <span className="font-bold text-white">Install</span> &amp; launch {release.appName} directly from your home screen.
                   </li>
                 </ol>
 
